@@ -108,12 +108,15 @@ function useFarmerState(): { status: FarmerStatus; progress: AccountProgress; } 
     useEffect(() => {
         const unsub = Farmer.subscribe(forceUpdate);
         const dirStore = Farmer.getBadgeDirectoryStore();
+        const settingsStore = Farmer.getUserSettingsProtoStore();
         dirStore?.addChangeListener?.(forceUpdate);
+        settingsStore?.addChangeListener?.(forceUpdate);
         UserProfileStore?.addChangeListener?.(forceUpdate);
         void Farmer.syncAccountProgress(false);
         return () => {
             unsub();
             dirStore?.removeChangeListener?.(forceUpdate);
+            settingsStore?.removeChangeListener?.(forceUpdate);
             UserProfileStore?.removeChangeListener?.(forceUpdate);
         };
     }, [forceUpdate]);
@@ -780,11 +783,14 @@ function liveView(status: FarmerStatus): LiveView {
         ? `${formatDuration(streamRemainingSec).replace(/^about /, "~")} left`
         : null;
 
-    const viewers = status.streamViewers == null
+    const viewersBase = status.streamViewers == null
         ? "Starting Go Live"
         : status.streamPaused
             ? "Paused · waiting for a viewer"
             : status.streamViewers === 1 ? "1 viewer · unpaused" : `${status.streamViewers} viewers · unpaused`;
+    const viewers = game != null && status.streamViewers != null && !status.streamPaused
+        ? `${viewersBase} · Playing ${game}`
+        : viewersBase;
 
     const time: LiveView = {
         title: "Game Time · Fast Burst",
@@ -1208,6 +1214,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
     const [selectedSourceId, setSelectedSourceId] = useState("");
     const [lowPower, setLowPower] = useState(true);
     const [checkpoint, setCheckpoint] = useState(false);
+    const [idleWithStream, setIdleWithStream] = useState(false);
     const [copiedAlt, setCopiedAlt] = useState(false);
 
     const busy = status.mode !== "IDLE";
@@ -1729,7 +1736,9 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                 sourceId: selectedSourceId || undefined,
                                 lowPower,
                                 checkpoint,
-                                subtractExisting
+                                subtractExisting,
+                                idleGameWhileStreaming: idleWithStream,
+                                apps: apps ?? undefined
                             })}
                         />
                     }
@@ -1822,6 +1831,13 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                             title="2-hour checkpoints"
                             note="Restarts Go Live every 2 hours (avoids Discord's 10h stream cap). Pair with alt auto-watch"
                             onChange={setCheckpoint}
+                        />
+                        <ToggleOption
+                            checked={idleWithStream}
+                            disabled={busy}
+                            title="Also idle a game while live"
+                            note="Counts the same hours toward Game Time and Streaming at once"
+                            onChange={setIdleWithStream}
                         />
                     </div>
 

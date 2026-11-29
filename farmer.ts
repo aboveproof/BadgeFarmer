@@ -81,6 +81,8 @@ export interface StreamFarmConfig {
     lowPower?: boolean;
     checkpoint?: boolean;
     subtractExisting?: boolean;
+    idleGameWhileStreaming?: boolean;
+    apps?: readonly DetectableApp[];
 }
 
 export interface LiveGameTimeConfig {
@@ -213,6 +215,14 @@ function getStreamingSettingsStore(): StreamingSettingsStoreShape | null {
 export function getBadgeDirectoryStore(): BadgeDirectoryStoreShape | null {
     try {
         return (findAll(filters.byStoreName("BadgeDirectoryStore"))[0] as BadgeDirectoryStoreShape | undefined) ?? null;
+    } catch {
+        return null;
+    }
+}
+
+export function getUserSettingsProtoStore(): FluxStore | null {
+    try {
+        return (findAll(filters.byStoreName("UserSettingsProtoStore"))[0] as FluxStore | undefined) ?? null;
     } catch {
         return null;
     }
@@ -1605,16 +1615,19 @@ async function runLiveGameTime(
     notify();
 
     let sawNativeHeartbeat = false;
+    let activeSpecs: GameSpec[] = [];
     const onTrackEvent = (payload: unknown) => {
-        const evt = (payload as { event?: unknown; } | null)?.event;
-        if (evt === "running_game_heartbeat" || evt === "launch_game") {
+        const rec = payload as { event?: unknown; properties?: { game_id?: unknown; }; } | null;
+        if (rec?.event !== "running_game_heartbeat") return;
+        const gid = rec.properties?.game_id;
+        if (typeof gid === "string" && activeSpecs.some(spec => spec.id === gid)) {
             sawNativeHeartbeat = true;
         }
     };
     FluxDispatcher.subscribe("TRACK", onTrackEvent);
 
     const rotatedSet = new Set<string>();
-    let activeSpecs: GameSpec[] = [];
+    let lastNotifiedTier = reachedTierIndex(startHours, TIME_TIERS);
     let sessionIds: string[] = [];
     let sentFallbackInitial = false;
     let mountedAt = Date.now();
@@ -1725,6 +1738,17 @@ async function runLiveGameTime(
             hoursCredited = Math.min(totalTargetMs, startMs + sessionLiveMs) / 3_600_000;
             livePaused = false;
             if (lastError != null) lastError = null;
+
+            const newTierIdx = reachedTierIndex(hoursCredited, TIME_TIERS);
+            if (newTierIdx > lastNotifiedTier) {
+                lastNotifiedTier = newTierIdx;
+                const reachedTier = TIME_TIERS[newTierIdx];
+                try {
+                    showToast({ text: `Reached ${reachedTier.name} (${reachedTier.at.toLocaleString()}h) on Game Time.`, variant: "success" });
+                } catch {
+                    // Toast failures are non-fatal.
+                }
+            }
 
             if (now - lastSaveAt >= LIVE_SAVE_INTERVAL_MS && unsavedDeltaMs > 0) {
                 recordLiveGameDeltaSync(
@@ -2357,11 +2381,63 @@ async function runStream(
     let segmentStart = Date.now();
     let voiceLostSince: number | null = null;
     let restarts = 0;
+    let lastNotifiedStreamTier = reachedTierIndex(startHours, TRACK_TIERS.stream);
+
+    // Optional simultaneous Game Time idle while streaming so overnight streams count for both tracks.
+    const coIdleEnabled = config.idleGameWhileStreaming === true;
+    const coUserId = UserStore?.getCurrentUser?.()?.id ?? "";
+    const coStartGameMs = Math.round(getAccountProgress().time.current * 3_600_000);
+    const coRef: { spec: GameSpec | null; } = { spec: null };
+    let coSessionId = "";
+    let coGameSessionMs = 0;
+    let coUnsavedGameMs = 0;
+    let coFallbackMs = 0;
+    let coMountedAt = 0;
+    let coLastBeatAt = 0;
+    let coSentInitial = false;
+    let coSawNative = false;
+    const coRotated = new Set<string>();
+
+    const onCoTrack = (payload: unknown) => {
+        const rec = payload as { event?: unknown; properties?: { game_id?: unknown; }; } | null;
+        if (rec?.event === "running_game_heartbeat" && coRef.spec != null && rec.properties?.game_id === coRef.spec.id) {
+            coSawNative = true;
+        }
+    };
+
+    const mountCoIdleGame = async () => {
+        if (!coIdleEnabled) return;
+        const pool = config.apps != null && config.apps.length > 0 ? config.apps : await loadCatalogue().catch(() => []);
+        if (pool.length === 0 || !alive(id)) return;
+        const picked = await selectFreshGames(pool, 1, coRotated);
+        if (picked.length === 0 || !alive(id)) return;
+        const spec = specFor(picked[0]);
+        const startedAt = Date.now();
+        const fp = coUserId !== "" ? await generateExecutableFingerprint(coUserId, spec) : "";
+        coRef.spec = spec;
+        coSessionId = crypto.randomUUID();
+        coMountedAt = startedAt;
+        coLastBeatAt = startedAt;
+        coFallbackMs = 0;
+        coSentInitial = false;
+        coSawNative = false;
+        coRotated.add(spec.id);
+        syncSpoofedRunningGames([buildSpoofedGame(spec, startedAt, fp)], true);
+    };
+
+    if (coIdleEnabled) {
+        FluxDispatcher.subscribe("TRACK", onCoTrack);
+        await mountCoIdleGame();
+    }
 
     unloadFlushHook = () => {
         if (unsavedDeltaMs > 0) {
             recordStreamDeltaSync(unsavedDeltaMs, startMs + sessionLiveMs - unsavedDeltaMs);
             unsavedDeltaMs = 0;
+        }
+        if (coUnsavedGameMs > 0 && coRef.spec != null) {
+            recordLiveGameDeltaSync(coUnsavedGameMs, coStartGameMs + coGameSessionMs - coUnsavedGameMs, [coRef.spec.id]);
+            coUnsavedGameMs = 0;
         }
     };
 
@@ -2435,15 +2511,58 @@ async function runStream(
             lastTick = now;
             streamViewers = live.viewers;
 
+            if (coIdleEnabled && coRef.spec != null) {
+                const privacy = getGamePrivacyState();
+                if (privacy.activitySharingEnabled && !privacy.isInvisible) {
+                    coGameSessionMs += delta;
+                    coUnsavedGameMs += delta;
+                    coFallbackMs += delta;
+                    if (!coSawNative && !coSentInitial && now - coMountedAt >= 15_000) {
+                        await creditLiveGameHeartbeat(coRef.spec, coSessionId, 0, { initial: true, sendLaunch: true }).catch(() => undefined);
+                        coSentInitial = true;
+                    }
+                    if (!coSawNative && now - coLastBeatAt >= LIVE_FALLBACK_HEARTBEAT_MS && coFallbackMs >= MIN_DURATION_MS) {
+                        const beatMs = coFallbackMs;
+                        coFallbackMs = 0;
+                        coLastBeatAt = now;
+                        await creditLiveGameHeartbeat(coRef.spec, coSessionId, beatMs, { initial: false, final: false }).catch(() => undefined);
+                    }
+                    if (now - coMountedAt >= LIVE_ROTATE_MS) {
+                        if (!coSawNative && coFallbackMs >= MIN_DURATION_MS) {
+                            await creditLiveGameHeartbeat(coRef.spec, coSessionId, coFallbackMs, { final: true }).catch(() => undefined);
+                        }
+                        await mountCoIdleGame();
+                    }
+                }
+            }
+
             if (live.viewers > 0) {
                 sessionLiveMs += delta;
                 unsavedDeltaMs += delta;
                 streamHours = Math.min(totalTargetMs, startMs + sessionLiveMs) / 3_600_000;
                 streamPaused = false;
                 if (lastError != null) lastError = null;
-                if (now - lastSaveAt >= STREAM_SAVE_INTERVAL_MS && unsavedDeltaMs > 0) {
-                    recordStreamDeltaSync(unsavedDeltaMs, startMs + sessionLiveMs - unsavedDeltaMs);
-                    unsavedDeltaMs = 0;
+
+                const nextStreamTier = reachedTierIndex(streamHours, TRACK_TIERS.stream);
+                if (nextStreamTier > lastNotifiedStreamTier) {
+                    lastNotifiedStreamTier = nextStreamTier;
+                    const tier = TRACK_TIERS.stream[nextStreamTier];
+                    try {
+                        showToast({ text: `Reached ${tier.name} (${tier.at.toLocaleString()}h) on Streaming.`, variant: "success" });
+                    } catch {
+                        // Toast failures are non-fatal.
+                    }
+                }
+
+                if (now - lastSaveAt >= STREAM_SAVE_INTERVAL_MS) {
+                    if (unsavedDeltaMs > 0) {
+                        recordStreamDeltaSync(unsavedDeltaMs, startMs + sessionLiveMs - unsavedDeltaMs);
+                        unsavedDeltaMs = 0;
+                    }
+                    if (coUnsavedGameMs > 0 && coRef.spec != null) {
+                        recordLiveGameDeltaSync(coUnsavedGameMs, coStartGameMs + coGameSessionMs - coUnsavedGameMs, [coRef.spec.id]);
+                        coUnsavedGameMs = 0;
+                    }
                     lastSaveAt = now;
                 }
             } else {
@@ -2473,6 +2592,16 @@ async function runStream(
         }
     } finally {
         unloadFlushHook = null;
+        if (coIdleEnabled) {
+            FluxDispatcher.unsubscribe("TRACK", onCoTrack);
+            if (!coSawNative && coRef.spec != null && coFallbackMs >= MIN_DURATION_MS) {
+                await creditLiveGameHeartbeat(coRef.spec, coSessionId, coFallbackMs, { final: true }).catch(() => undefined);
+            }
+            if (coUnsavedGameMs > 0 && coRef.spec != null) {
+                recordLiveGameDeltaSync(coUnsavedGameMs, coStartGameMs + coGameSessionMs - coUnsavedGameMs, [coRef.spec.id]);
+            }
+            clearSpoofedRunningGames(false);
+        }
         if (unsavedDeltaMs > 0) {
             recordStreamDeltaSync(unsavedDeltaMs, startMs + sessionLiveMs - unsavedDeltaMs);
         }
@@ -2851,7 +2980,11 @@ export async function maxAll(apps: readonly DetectableApp[], config: StreamFarmC
             } catch {
                 // Toast failures are non-fatal.
             }
-            const reached = await runStream(id, progress.stream.current, missingStreamHours, config);
+            const reached = await runStream(id, progress.stream.current, missingStreamHours, {
+                ...config,
+                apps,
+                idleGameWhileStreaming: config.idleGameWhileStreaming ?? (missingHours > 0)
+            });
             if (reached) {
                 markFinished(`Completed ${stepOneSummary} and reached ${Math.round(streamHours).toLocaleString()} stream hours.`);
             }

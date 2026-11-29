@@ -83,6 +83,7 @@ BadgeFarmer prevents the failure modes that stall live Go Live sessions:
 - **Overnight voice reconnect grace**: waits up to 30 seconds for Discord to finish reconnecting during brief network drops before stopping a live stream run, saving accumulated viewer time every 24 seconds.
 - **Low-power 480p / 15 FPS mode** (on by default): switches `ApplicationStreamingSettingsStore` to `480p @ 15 FPS` with audio off and local preview disabled (~90% less GPU and upload load), then restores your prior stream quality on Stop or client close.
 - **Optional 2-hour checkpoints**: restarts Go Live every 2 hours to flush `video_stream_ended` and avoid Discord's ~10-hour continuous stream cap when paired with alt auto-watch.
+- **Also idle a game while live**: optional toggle on the Streaming tab (and enabled in All three) that holds a game in `RunningGameStore` while you stream so overnight sessions count toward both Game Time and Streaming.
 - **Alt viewer auto-watch**: click **Watch this call** on a second Equicord or Vencord client, or click **Copy alt script** and paste it into an unmodded browser tab's DevTools console.
 - **Themed capture source picker**: select a single blank window instead of your main monitor so you do not broadcast your desktop.
 
