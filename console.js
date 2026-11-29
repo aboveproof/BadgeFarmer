@@ -395,13 +395,22 @@ https://github.com/aboveproof/BadgeFarmer
             const raw = localStorage.getItem(key);
             if (!raw) return emptyLedger();
             const parsed = JSON.parse(raw);
-            const legacyBurst = typeof parsed?.liveGameMs === "number" ? 0 : (Number(parsed?.gameHours) || 0);
+            if (!parsed || typeof parsed !== "object") return emptyLedger();
+            const num = v => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+            const optNum = v => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+            const legacyBurst = typeof parsed.liveGameMs === "number" ? 0 : num(parsed.gameHours);
+            const claimedIds = Array.isArray(parsed.claimedIds)
+                ? parsed.claimedIds.filter(id => typeof id === "string" && /^\d+$/.test(id)).slice(-15_000)
+                : [];
             return {
-                ...emptyLedger(),
-                ...parsed,
-                liveGameMs: Number(parsed?.liveGameMs) || 0,
-                burstGameHours: Math.max(Number(parsed?.burstGameHours) || 0, legacyBurst),
-                claimedIds: Array.isArray(parsed?.claimedIds) ? parsed.claimedIds : []
+                liveGameMs: num(parsed.liveGameMs),
+                burstGameHours: Math.max(num(parsed.burstGameHours), legacyBurst),
+                varietyGames: Math.max(num(parsed.varietyGames), claimedIds.length),
+                streamMs: num(parsed.streamMs),
+                claimedIds,
+                manualTime: optNum(parsed.manualTime),
+                manualVariety: optNum(parsed.manualVariety),
+                manualStream: optNum(parsed.manualStream)
             };
         } catch {
             return emptyLedger();
@@ -1428,7 +1437,7 @@ https://github.com/aboveproof/BadgeFarmer
     }
 
     const BadgeFarmer = {
-        get token() { return state.token; },
+        get token() { return state.token ? "[set]" : ""; },
         set token(value) { state.token = typeof value === "string" ? value.trim() : ""; },
         get status() {
             return {

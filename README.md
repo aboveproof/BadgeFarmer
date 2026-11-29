@@ -59,8 +59,8 @@ Check these settings before starting a run:
 
 | Mode | Action | Pace |
 | --- | --- | --- |
-| **Game Time · Live idle** | Registers verified Windows games in `RunningGameStore` (`RUNNING_GAMES_CHANGE`) so Discord broadcasts real `Playing` status and periodic heartbeats with zero `.exe` files on disk. | Verified live time |
-| **Game Time · Fast burst** | Queues non-overlapping 2-hour `/science` sessions with deterministic PE fingerprints across unused Windows games. | Seconds |
+| **Game Time · Live idle** | Shows a Windows game as running in Discord so real playtime counts while the app stays open (no `.exe` files needed). | Real time |
+| **Game Time · Fast spread** | Sends 2-hour `/science` sessions across unused Windows games. | Seconds |
 | **Variety** | Claims missing unique Windows games from Discord's catalog while skipping PC-detected and prior games. Universalist needs 100. | About 4 seconds |
 | **Streaming** | Resumes from your saved hours with SFU unpause keepalive, 30s voice reconnect recovery, and alt auto-watch. Phenomenon needs 5,000h. | Verified live time |
 | **All three** | Claims missing Variety games and queues Game Time sessions first, then transitions into Go Live Streaming (when in a voice channel) or Live Game Time. | Automated |

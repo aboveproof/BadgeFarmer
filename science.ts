@@ -117,14 +117,17 @@ export function isPersonalizationEnabled(): boolean | null {
     }
 }
 
-/** True when NoTrack's stub store is active in memory and dropping client badge events. */
+/** True only when NoTrack's full AnalyticsTrackingStore stub is active (not the isBadgeEvent filter). */
 export function isAnalyticsStubbed(): boolean {
     try {
         const store = findAll(filters.byStoreName("AnalyticsTrackingStore"))[0] as
             | { submitEventsImmediately?: (...args: unknown[]) => unknown; }
             | undefined;
         const fn = store?.submitEventsImmediately;
-        return typeof fn === "function" && String(fn).includes("NoTrack");
+        if (typeof fn !== "function") return false;
+        const src = String(fn);
+        if (src.includes("isBadgeEvent")) return false;
+        return src.includes("Analytics tracking is disabled by NoTrack") || src.includes("NoTrack");
     } catch {
         return false;
     }

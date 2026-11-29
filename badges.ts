@@ -101,10 +101,25 @@ export function tierIconUrl(tier: BadgeTier): string {
     return `${DISCORD_CONTENT_CDN}/${tier.hash}.svg`;
 }
 
+function isAllowedBadgeHost(rawUrl: string): boolean {
+    try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== "https:") return false;
+        const host = parsed.hostname.toLowerCase();
+        return host === "cdn.discordapp.com"
+            || host === "media.discordapp.net"
+            || host === "discord.com"
+            || host.endsWith(".discord.com")
+            || host.endsWith(".discordapp.com");
+    } catch {
+        return false;
+    }
+}
+
 export function resolveBadgeIconUrl(rawIcon: string | undefined, fallbackTier: BadgeTier): string {
     if (typeof rawIcon === "string" && rawIcon.trim() !== "") {
         const trimmed = rawIcon.trim();
-        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed;
+        if (isAllowedBadgeHost(trimmed)) return trimmed;
         if (trimmed.startsWith("assets/content/")) return `https://cdn.discordapp.com/${trimmed}`;
         if (/^[a-f0-9]{64}$/i.test(trimmed)) return `${DISCORD_CONTENT_CDN}/${trimmed}.svg`;
         if (/^[a-f0-9]{32}$/i.test(trimmed)) return `${DISCORD_BADGE_CDN}/${trimmed}.png`;

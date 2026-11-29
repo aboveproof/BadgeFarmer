@@ -1193,7 +1193,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
     const [timeStrategy, setTimeStrategy] = useState<TimeStrategy>("live");
     const [goalMode, setGoalMode] = useState<GoalMode>("delta");
     const [liveSelected, setLiveSelected] = useState<DetectableApp | null>(null);
-    const [liveTarget, setLiveTarget] = useState("20");
+    const [liveTarget, setLiveTarget] = useState("1");
     const [liveTouched, setLiveTouched] = useState(false);
     const [liveConcurrent, setLiveConcurrent] = useState("1");
     const [selected, setSelected] = useState<DetectableApp | null>(null);
@@ -1401,10 +1401,10 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                     key="time"
                     intro={
                         timeStrategy === "live"
-                            ? "Registers verified Windows games in RunningGameStore so Discord broadcasts real Playing status and periodic game heartbeats while the client stays open."
+                            ? "Shows a Windows game as running in Discord so real playtime counts while the app stays open."
                             : timeStrategy === "spread"
-                                ? "Posts non-overlapping 2-hour sessions with PE fingerprints across unused Windows games while broadcasting active presence."
-                                : "Posts non-overlapping sessions on one chosen game. Discord caps single-game credit around 24 hours per day."
+                                ? "Sends 2-hour play sessions across unused Windows games."
+                                : "Logs sessions on one game. Discord caps single-game credit at about 24 hours per day."
                     }
                     action={
                         timeStrategy === "live" ? (
@@ -1435,7 +1435,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                             />
                         ) : timeStrategy === "spread" ? (
                             <StartButton
-                                label={spreadAlreadyMet ? "Target reached" : "Start Fast Burst"}
+                                label={spreadAlreadyMet ? "Target reached" : "Start Fast Spread"}
                                 eta={
                                     spreadAlreadyMet
                                         ? `At ${formatCount(progress.time.current)}h · switch Goal mode to add more`
@@ -1493,8 +1493,8 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
 
                     <ModePills
                         options={[
-                            { id: "live", label: "Live idle (Verified)" },
-                            { id: "spread", label: "Fast burst (Spread)" },
+                            { id: "live", label: "Live idle" },
+                            { id: "spread", label: "Fast spread" },
                             { id: "single", label: "Single game" }
                         ]}
                         value={timeStrategy}
@@ -1519,7 +1519,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                 selected={liveSelected}
                                 onSelect={setLiveSelected}
                                 disabled={busy}
-                                emptyPlaceholder="Auto-rotate unused Windows games every 12h (or search to pin one)"
+                                emptyPlaceholder="Auto-pick games (or search to pin one)"
                             />
                             <div className={cl("row")}>
                                 <Field
@@ -1531,7 +1531,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                         setLiveTouched(true);
                                         setLiveTarget(val);
                                     }}
-                                    hint="Saves verified progress every 24 seconds across restarts"
+                                    hint="Saves progress across restarts"
                                     error={liveHours == null ? `Use 0.1 to ${Farmer.MAX_TARGET_HOURS.toLocaleString()}` : null}
                                 />
                                 <Field
@@ -1540,7 +1540,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                     value={liveSelected != null ? "1" : liveConcurrent}
                                     disabled={busy || liveSelected != null}
                                     onChange={setLiveConcurrent}
-                                    hint={liveSelected != null ? "Pinned to 1 for a single chosen game" : "1 is standard; up to 5 run together in RunningGameStore"}
+                                    hint={liveSelected != null ? "Pinned to 1 for a single game" : "1 is normal, up to 5 at once"}
                                     error={liveSelected == null && concurrentCount == null ? `Whole number, 1 to ${Farmer.MAX_CONCURRENT_LIVE_GAMES}` : null}
                                 />
                             </div>

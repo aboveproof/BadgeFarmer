@@ -505,13 +505,12 @@ export function getNoTrackStreamState(): NoTrackStreamState {
         const noTrack = Settings.plugins?.NoTrack as
             | { enabled?: boolean; disableAnalytics?: boolean; allowBadgeTracking?: boolean; }
             | undefined;
-        if (noTrack != null && noTrack.enabled !== false && noTrack.disableAnalytics === true && noTrack.allowBadgeTracking === false) {
-            return "disabled_in_settings";
+        const stubbed = isAnalyticsStubbed();
+        if (noTrack != null && noTrack.enabled !== false && noTrack.disableAnalytics === true) {
+            if (noTrack.allowBadgeTracking === false) return "disabled_in_settings";
+            if (noTrack.allowBadgeTracking === undefined && stubbed) return "disabled_in_settings";
         }
-        if (isAnalyticsStubbed()) {
-            return "needs_restart";
-        }
-        return "ok";
+        return stubbed ? "needs_restart" : "ok";
     } catch {
         return "ok";
     }
@@ -519,9 +518,15 @@ export function getNoTrackStreamState(): NoTrackStreamState {
 
 export function enableNoTrackBadgeTracking(): boolean {
     try {
-        const noTrack = Settings.plugins?.NoTrack as { allowBadgeTracking?: boolean; } | undefined;
+        const noTrack = Settings.plugins?.NoTrack as
+            | { disableAnalytics?: boolean; allowBadgeTracking?: boolean; }
+            | undefined;
         if (noTrack == null) return false;
-        noTrack.allowBadgeTracking = true;
+        if (typeof noTrack.allowBadgeTracking === "boolean") {
+            noTrack.allowBadgeTracking = true;
+        } else {
+            noTrack.disableAnalytics = false;
+        }
         return true;
     } catch {
         return false;
@@ -1612,6 +1617,7 @@ async function runLiveGameTime(
     let activeSpecs: GameSpec[] = [];
     let sessionIds: string[] = [];
     let sentFallbackInitial = false;
+    let mountedAt = Date.now();
     let fallbackBucketMs = 0;
     let lastFallbackBeatAt = Date.now();
     let lastRotateAt = Date.now();
@@ -1631,6 +1637,7 @@ async function runLiveGameTime(
         activeSpecs = specs;
         sessionIds = specs.map(() => crypto.randomUUID());
         sentFallbackInitial = false;
+        mountedAt = startedAt;
         fallbackBucketMs = 0;
         lastFallbackBeatAt = startedAt;
         lastRotateAt = startedAt;
@@ -1638,16 +1645,23 @@ async function runLiveGameTime(
     };
 
     const flushFallbackFinal = async () => {
-        if (!sentFallbackInitial || fallbackBucketMs < MIN_DURATION_MS || activeSpecs.length === 0) return;
+        if (sawNativeHeartbeat || fallbackBucketMs < MIN_DURATION_MS || activeSpecs.length === 0) return;
         const elapsed = fallbackBucketMs;
         fallbackBucketMs = 0;
         for (let idx = 0; idx < activeSpecs.length; idx++) {
             try {
+                if (!sentFallbackInitial) {
+                    await creditLiveGameHeartbeat(activeSpecs[idx], sessionIds[idx], 0, {
+                        initial: true,
+                        sendLaunch: true
+                    });
+                }
                 await creditLiveGameHeartbeat(activeSpecs[idx], sessionIds[idx], elapsed, { final: true });
             } catch {
                 // Best-effort final heartbeat on stop or rotation.
             }
         }
+        sentFallbackInitial = true;
     };
 
     unloadFlushHook = () => {
@@ -1724,18 +1738,26 @@ async function runLiveGameTime(
 
             // On web, Vesktop, or Linux builds where Discord's C++ process observer does not emit
             // native TRACK heartbeats, emit real-time heartbeats synchronized with the live session.
+            if (!sawNativeHeartbeat && !sentFallbackInitial && now - mountedAt >= 15_000 && activeSpecs.length > 0) {
+                for (let idx = 0; idx < activeSpecs.length && alive(id); idx++) {
+                    try {
+                        await creditLiveGameHeartbeat(activeSpecs[idx], sessionIds[idx], 0, {
+                            initial: true,
+                            sendLaunch: true
+                        });
+                    } catch (error) {
+                        logger.warn("Live initial heartbeat fallback failed", error);
+                    }
+                }
+                sentFallbackInitial = true;
+            }
+
             if (!sawNativeHeartbeat && now - lastFallbackBeatAt >= LIVE_FALLBACK_HEARTBEAT_MS && fallbackBucketMs >= MIN_DURATION_MS) {
                 const beatMs = fallbackBucketMs;
                 fallbackBucketMs = 0;
                 lastFallbackBeatAt = now;
                 for (let idx = 0; idx < activeSpecs.length && alive(id); idx++) {
                     try {
-                        if (!sentFallbackInitial) {
-                            await creditLiveGameHeartbeat(activeSpecs[idx], sessionIds[idx], 0, {
-                                initial: true,
-                                sendLaunch: true
-                            });
-                        }
                         await creditLiveGameHeartbeat(activeSpecs[idx], sessionIds[idx], beatMs, {
                             initial: false,
                             final: false
@@ -1744,7 +1766,6 @@ async function runLiveGameTime(
                         logger.warn("Live heartbeat fallback tick failed", error);
                     }
                 }
-                sentFallbackInitial = true;
             }
 
             // Rotate fresh catalog games every 12 hours so multi-day runs avoid the 24h/day per-game cap.
