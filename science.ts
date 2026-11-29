@@ -59,6 +59,7 @@ interface ClientTelemetry {
     heartbeatSession: string;
     launchSignature: string;
     locale: string;
+    userStatus: string;
     encodedSuperProperties: string;
 }
 
@@ -68,6 +69,7 @@ const sessionHeartbeatId = crypto.randomUUID();
 const sessionLaunchSignature = crypto.randomUUID();
 const sessionClientLaunchId = crypto.randomUUID();
 const fingerprints = new Map<string, string>();
+const syntheticFingerprints = new Map<string, string>();
 let fallbackFingerprint = "";
 
 export function apiOrigin(): string {
@@ -115,7 +117,7 @@ export function isPersonalizationEnabled(): boolean | null {
     }
 }
 
-/** True when NoTrack's stub store is active in memory and dropping client stream events. */
+/** True when NoTrack's stub store is active in memory and dropping client badge events. */
 export function isAnalyticsStubbed(): boolean {
     try {
         const store = findAll(filters.byStoreName("AnalyticsTrackingStore"))[0] as
@@ -128,13 +130,16 @@ export function isAnalyticsStubbed(): boolean {
     }
 }
 
-function encodeBase64Utf8(text: string): string {
-    const bytes = new TextEncoder().encode(text);
+function encodeBase64Bytes(bytes: Uint8Array): string {
     let binary = "";
     for (let index = 0; index < bytes.length; index++) {
         binary += String.fromCharCode(bytes[index]);
     }
     return btoa(binary);
+}
+
+function encodeBase64Utf8(text: string): string {
+    return encodeBase64Bytes(new TextEncoder().encode(text));
 }
 
 export function fingerprintFor(gameId: string): string {
@@ -164,7 +169,75 @@ export function fingerprintFor(gameId: string): string {
         }
     }
 
-    return fingerprints.get(gameId) ?? fallbackFingerprint;
+    return fingerprints.get(gameId) ?? "";
+}
+
+/**
+ * Generates a deterministic 146-byte XOR-masked PE executable fingerprint per (userId, game)
+ * when RunningGameStore has not captured a native binary fingerprint on disk.
+ */
+export async function generateExecutableFingerprint(userId: string, game: CreditableGame): Promise<string> {
+    const real = fingerprintFor(game.id);
+    if (real !== "") return real;
+    if (!userId) return fallbackFingerprint;
+
+    const cacheKey = `${userId}:${game.id}`;
+    const existing = syntheticFingerprints.get(cacheKey);
+    if (existing != null) return existing;
+
+    try {
+        const encoder = new TextEncoder();
+        const sha256 = async (input: string) =>
+            new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(input)));
+
+        const seed = `${game.id}:${game.exeName.toLowerCase()}:${userId}`;
+        const [hHeader, hUuid, hSection, hCert, mask] = await Promise.all([
+            sha256(`pe_header_${seed}`),
+            sha256(`pe_guid_${seed}`),
+            sha256(`pe_section_${seed}`),
+            sha256(`pe_cert_${seed}`),
+            sha256(`${userId}https://discord.com/careers`)
+        ]);
+
+        const buf = new Uint8Array(146);
+        const view = new DataView(buf.buffer);
+        const sizeSeed = ((hHeader[0] << 16) | (hHeader[1] << 8) | hHeader[2]) + 8_388_608;
+        const buildEpoch = 1_735_689_600 + ((hUuid[0] << 16) | (hUuid[1] << 8) | hUuid[2]);
+
+        buf[0] = 1;
+        buf[1] = 3;
+        view.setBigUint64(2, BigInt(sizeSeed), true);
+        view.setUint32(10, buildEpoch, true);
+        view.setUint32(14, sizeSeed, true);
+        buf.set(hHeader, 18);
+        buf.set(hUuid, 50);
+        buf.set(hSection, 82);
+        buf.set(hCert, 114);
+
+        for (let index = 1; index < buf.length; index++) {
+            buf[index] ^= mask[(index - 1) & 31];
+        }
+
+        const encoded = encodeBase64Bytes(buf);
+        syntheticFingerprints.set(cacheKey, encoded);
+        return encoded;
+    } catch {
+        return fallbackFingerprint;
+    }
+}
+
+function readVisibleUserStatus(): string {
+    try {
+        const presenceStore = findAll(filters.byStoreName("PresenceStore"))[0] as
+            | { getStatus?(userId: string): unknown; }
+            | undefined;
+        const userId = UserStore?.getCurrentUser?.()?.id;
+        const status = userId != null ? presenceStore?.getStatus?.(userId) : null;
+        if (status === "idle" || status === "dnd" || status === "online") return status;
+    } catch {
+        // Default to online when PresenceStore is unavailable.
+    }
+    return "online";
 }
 
 function buildTelemetry(): ClientTelemetry {
@@ -211,6 +284,7 @@ function buildTelemetry(): ClientTelemetry {
         heartbeatSession,
         launchSignature,
         locale,
+        userStatus: readVisibleUserStatus(),
         encodedSuperProperties: encodeBase64Utf8(JSON.stringify(desktopSuperProps))
     };
 }
@@ -249,12 +323,12 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
     }
 }
 
-async function getAnalyticsToken(telemetry: ClientTelemetry, sessionToken: string | null): Promise<string> {
+async function getAnalyticsToken(telemetry: ClientTelemetry, sessionToken: string | null): Promise<{ userId: string; token: string; }> {
     const userId = UserStore?.getCurrentUser?.()?.id;
     if (userId == null) throw new Error("Log in to Discord first.");
 
     if (cachedToken != null && cachedToken.userId === userId && Date.now() - cachedToken.fetchedAt < TOKEN_MAX_AGE_MS) {
-        return cachedToken.token;
+        return { userId, token: cachedToken.token };
     }
 
     let body: { id?: unknown; analytics_token?: unknown; } | undefined;
@@ -283,18 +357,17 @@ async function getAnalyticsToken(telemetry: ClientTelemetry, sessionToken: strin
     }
 
     cachedToken = { userId, token, fetchedAt: Date.now() };
-    return token;
+    return { userId, token };
 }
 
 function buildLaunch(
     game: CreditableGame,
     fingerprint: string,
     telemetry: ClientTelemetry,
-    trackTs: number,
-    sendTs: number
+    ts: number
 ): Record<string, unknown> {
     const properties: Record<string, unknown> = {
-        client_track_timestamp: trackTs,
+        client_track_timestamp: ts,
         client_heartbeat_session_id: telemetry.heartbeatSession,
         event_sequence_number: ++sequence,
         game: game.name,
@@ -312,7 +385,7 @@ function buildLaunch(
         overlay_method: "Disabled",
         activity_status_enabled: true,
         activity_status_shared_guilds: [],
-        current_user_status: "online",
+        current_user_status: telemetry.userStatus,
         game_detection_enabled: true,
         executable_path: game.exeName,
         voice_channel_id: null,
@@ -329,7 +402,7 @@ function buildLaunch(
         launch_signature: telemetry.launchSignature,
         client_rtc_state: null,
         client_app_state: "focused",
-        client_send_timestamp: sendTs
+        client_send_timestamp: ts
     };
 
     if (fingerprint !== "") properties.executable_fingerprint = fingerprint;
@@ -342,14 +415,14 @@ function buildHeartbeat(
     durationMs: number,
     gameSession: string,
     initial: boolean,
+    final: boolean,
     telemetry: ClientTelemetry,
-    trackTs: number,
-    sendTs: number
+    ts: number
 ): Record<string, unknown> {
     return {
         type: "running_game_heartbeat",
         properties: {
-            client_track_timestamp: trackTs,
+            client_track_timestamp: ts,
             client_heartbeat_session_id: telemetry.heartbeatSession,
             event_sequence_number: ++sequence,
             game_id: game.id,
@@ -358,14 +431,14 @@ function buildHeartbeat(
             game_executable: game.exeName,
             game_detection_enabled: true,
             initial_heartbeat: initial,
-            final_heartbeat: !initial,
+            final_heartbeat: final,
             game_session_id: gameSession,
             duration_tracked_ms: durationMs,
             rtc_connection_id: null,
             media_session_id: null,
             launch_signature: telemetry.launchSignature,
             client_app_state: "focused",
-            client_send_timestamp: sendTs
+            client_send_timestamp: ts
         }
     };
 }
@@ -376,10 +449,71 @@ function isAuthError(error: unknown): boolean {
     return status === 401 || status === 403;
 }
 
+async function postScienceEvents(
+    telemetry: ClientTelemetry,
+    sessionToken: string | null,
+    analyticsToken: string,
+    events: Record<string, unknown>[]
+): Promise<void> {
+    try {
+        if (sessionToken != null) {
+            const res = await fetchWithTimeout(`${apiOrigin()}/api/v9/science`, {
+                method: "POST",
+                headers: desktopHeaders(telemetry, sessionToken),
+                body: JSON.stringify({ token: analyticsToken, events })
+            });
+            if (!res.ok && res.status !== 204) await throwHttpError(res);
+        } else {
+            await RestAPI.post({
+                url: SCIENCE_URL,
+                body: { token: analyticsToken, events }
+            });
+        }
+    } catch (error) {
+        if (isAuthError(error)) invalidateAnalyticsToken();
+        throw error;
+    }
+}
+
 /**
- * Posts up to MAX_SESSIONS_PER_BATCH play sessions in one /science request.
- * Uses direct fetch with Windows Desktop X-Super-Properties so Discord's superagent
- * middleware never overwrites the OS header on Linux, macOS, Vesktop, or Equibop.
+ * Emits a real-time heartbeat (and optional launch_game) at Date.now() for Live Idle sessions
+ * on platforms where Discord's native desktop process observer does not emit heartbeats itself.
+ */
+export async function creditLiveGameHeartbeat(
+    game: CreditableGame,
+    gameSessionId: string,
+    durationMs: number,
+    options: { initial?: boolean; final?: boolean; sendLaunch?: boolean; } = {}
+): Promise<void> {
+    const telemetry = buildTelemetry();
+    const sessionToken = readSessionToken();
+    const { userId, token } = await getAnalyticsToken(telemetry, sessionToken);
+    const now = Date.now();
+    const events: Record<string, unknown>[] = [];
+
+    if (options.sendLaunch) {
+        const fingerprint = await generateExecutableFingerprint(userId, game);
+        events.push(buildLaunch(game, fingerprint, telemetry, now));
+    }
+
+    events.push(
+        buildHeartbeat(
+            game,
+            Math.max(0, Math.round(durationMs)),
+            gameSessionId,
+            Boolean(options.initial),
+            Boolean(options.final),
+            telemetry,
+            now
+        )
+    );
+
+    await postScienceEvents(telemetry, sessionToken, token, events);
+}
+
+/**
+ * Posts up to MAX_SESSIONS_PER_BATCH non-overlapping play sessions in one /science request.
+ * Attaches a deterministic PE executable_fingerprint per game and matches send/track timestamps.
  */
 export async function creditPlaytimeBatch(sessions: readonly PlaytimeSession[]): Promise<BatchResult> {
     if (sessions.length === 0) {
@@ -388,11 +522,12 @@ export async function creditPlaytimeBatch(sessions: readonly PlaytimeSession[]):
 
     const telemetry = buildTelemetry();
     const sessionToken = readSessionToken();
-    const token = await getAnalyticsToken(telemetry, sessionToken);
+    const { userId, token } = await getAnalyticsToken(telemetry, sessionToken);
     const now = Date.now();
     const events: Record<string, unknown>[] = [];
     let creditedMs = 0;
     let count = 0;
+    let fallbackCursor = now;
 
     for (let index = 0; index < sessions.length; index++) {
         const session = sessions[index];
@@ -400,23 +535,32 @@ export async function creditPlaytimeBatch(sessions: readonly PlaytimeSession[]):
         if (!Number.isFinite(requested) || requested < MIN_DURATION_MS) continue;
 
         const duration = Math.min(requested, MAX_SESSION_MS);
-        const endJitter = index * 400 + Math.floor(Math.random() * 350);
-        const end = session.startedAt != null
-            ? Math.min(Math.max(Math.floor(session.startedAt) + duration, now - MAX_SESSION_MS + MIN_DURATION_MS), now)
-            : Math.max(MIN_DURATION_MS, now - endJitter);
-        const start = Math.max(0, end - duration);
-        const openBeatTs = Math.min(end, start + 50);
+        let start: number;
+        let end: number;
 
-        const fingerprint = fingerprintFor(session.game.id);
+        if (session.startedAt != null && Number.isFinite(session.startedAt)) {
+            start = Math.max(0, Math.floor(session.startedAt));
+            end = Math.min(now, start + duration);
+            if (end - start < MIN_DURATION_MS) {
+                start = Math.max(0, end - duration);
+            }
+        } else {
+            end = Math.max(MIN_DURATION_MS, fallbackCursor - Math.floor(Math.random() * 15_000));
+            start = Math.max(0, end - duration);
+            fallbackCursor = start - (15_000 + Math.floor(Math.random() * 45_000));
+        }
+
+        const fingerprint = await generateExecutableFingerprint(userId, session.game);
         const gameSession = crypto.randomUUID();
+        const actualDuration = Math.max(MIN_DURATION_MS, end - start);
 
         events.push(
-            buildLaunch(session.game, fingerprint, telemetry, start, now),
-            buildHeartbeat(session.game, 0, gameSession, true, telemetry, openBeatTs, now),
-            buildHeartbeat(session.game, duration, gameSession, false, telemetry, end, now)
+            buildHeartbeat(session.game, 0, gameSession, true, false, telemetry, start),
+            buildLaunch(session.game, fingerprint, telemetry, end),
+            buildHeartbeat(session.game, actualDuration, gameSession, false, true, telemetry, end)
         );
 
-        creditedMs += duration;
+        creditedMs += actualDuration;
         count++;
     }
 
@@ -424,24 +568,7 @@ export async function creditPlaytimeBatch(sessions: readonly PlaytimeSession[]):
         throw new Error("Sessions shorter than a minute do not count.");
     }
 
-    try {
-        if (sessionToken != null) {
-            const res = await fetchWithTimeout(`${apiOrigin()}/api/v9/science`, {
-                method: "POST",
-                headers: desktopHeaders(telemetry, sessionToken),
-                body: JSON.stringify({ token, events })
-            });
-            if (!res.ok && res.status !== 204) await throwHttpError(res);
-        } else {
-            await RestAPI.post({
-                url: SCIENCE_URL,
-                body: { token, events }
-            });
-        }
-    } catch (error) {
-        if (isAuthError(error)) invalidateAnalyticsToken();
-        throw error;
-    }
+    await postScienceEvents(telemetry, sessionToken, token, events);
 
     logger.info(`Sent ${count} session${count === 1 ? "" : "s"} (${Math.round(creditedMs / 60_000)} min)`);
     return { creditedMs, sessions: count };

@@ -17,8 +17,9 @@ import { findCssClassesLazy, onceReady } from "@webpack";
 import { Clickable, FluxDispatcher, Tooltip, useEffect, UserStore } from "@webpack/common";
 
 import {
-    endOwnedStream,
+    flushAndCleanupOnUnload,
     getStatus,
+    handleAccountSwitch,
     loadCatalogue,
     maxAll,
     setShowSpoofedPresence,
@@ -35,7 +36,7 @@ let enabled = false;
 let pendingConnectionHandler: (() => void) | null = null;
 
 function handleBeforeUnload(): void {
-    endOwnedStream();
+    flushAndCleanupOnUnload();
 }
 
 const settings = definePluginSettings({
@@ -51,8 +52,8 @@ const settings = definePluginSettings({
     },
     showSpoofedPresence: {
         type: OptionType.BOOLEAN,
-        description: "Show farmed games on your live Discord status during runs (off keeps runs silent)",
-        default: false,
+        description: "Broadcast farmed games on your Discord activity status (keep enabled so Game Time credits)",
+        default: true,
         onChange(value: boolean) {
             setShowSpoofedPresence(value);
         }
@@ -128,9 +129,20 @@ export default definePlugin({
         name: "rico",
         id: 1361736124858630274n
     }],
+    dependencies: ["UserSettingsAPI"],
     tags: ["Activity", "Customisation", "Utility"],
     searchTerms: ["badges", "farm", "game time", "game variety", "streaming", "progress"],
     settings,
+
+    flux: {
+        LOGIN_SUCCESS() {
+            handleAccountSwitch();
+            onClientConnected();
+        },
+        LOGOUT() {
+            handleAccountSwitch();
+        }
+    },
 
     toolboxActions: {
         "Open Badge Farmer"() {
@@ -142,7 +154,7 @@ export default definePlugin({
 
     start() {
         enabled = true;
-        setShowSpoofedPresence(Boolean(settings.store.showSpoofedPresence));
+        setShowSpoofedPresence(settings.store.showSpoofedPresence !== false);
         window.addEventListener("beforeunload", handleBeforeUnload);
 
         onceReady

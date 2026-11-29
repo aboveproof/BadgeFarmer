@@ -13,10 +13,13 @@ import { classNameFactory } from "@utils/css";
 import { useForceUpdater } from "@utils/react";
 import type { RenderModalProps } from "@vencord/discord-types";
 import {
+    ChannelStore,
     closeModal,
     Modal,
     openModal,
+    PermissionStore,
     ReactDOM,
+    RTCConnectionStore,
     SelectedChannelStore,
     showToast,
     useEffect,
@@ -54,7 +57,7 @@ const MAX_RESULTS = 40;
 const SECONDS_PER_BATCH = 0.7;
 
 type Tab = "time" | "variety" | "stream" | "all";
-type TimeStrategy = "spread" | "single";
+type TimeStrategy = "live" | "spread" | "single";
 type GoalMode = "delta" | "add";
 
 const TABS: Array<{ id: Tab; label: string; }> = [
@@ -129,9 +132,15 @@ function useVoiceReadiness(active: boolean): VoiceReadiness {
         refresh();
         SelectedChannelStore?.addChangeListener?.(refresh);
         VoiceStateStore?.addChangeListener?.(refresh);
+        ChannelStore?.addChangeListener?.(refresh);
+        PermissionStore?.addChangeListener?.(refresh);
+        RTCConnectionStore?.addChangeListener?.(refresh);
         return () => {
             SelectedChannelStore?.removeChangeListener?.(refresh);
             VoiceStateStore?.removeChangeListener?.(refresh);
+            ChannelStore?.removeChangeListener?.(refresh);
+            PermissionStore?.removeChangeListener?.(refresh);
+            RTCConnectionStore?.removeChangeListener?.(refresh);
         };
     }, [active]);
 
@@ -357,7 +366,7 @@ function ProgressOverview({
             {editing && (
                 <div className={cl("baseline-box")}>
                     <p className={cl("baseline-note")}>
-                        Discord profiles expose your unlocked badge tier (for example Seasoned = 500+ hrs) rather than exact minutes. Enter exact totals if you played or streamed more on another PC, or reset BadgeFarmer's local ledger.
+                        BadgeFarmer reads your exact hours and games from Discord's badge directory when available. Enter manual overrides if you played or streamed more before Discord's next sync, or clear the local cache.
                     </p>
                     <div className={cl("baseline-grid")}>
                         <Field
@@ -531,12 +540,13 @@ function ModePills<T extends string>({ options, value, disabled, onChange }: {
     );
 }
 
-function GamePicker({ apps, error, selected, onSelect, disabled }: {
+function GamePicker({ apps, error, selected, onSelect, disabled, emptyPlaceholder }: {
     apps: DetectableApp[] | null;
     error: string | null;
     selected: DetectableApp | null;
     onSelect: (app: DetectableApp | null) => void;
     disabled: boolean;
+    emptyPlaceholder?: string;
 }) {
     const [query, setQuery] = useState("");
     const [open, setOpen] = useState(false);
@@ -635,7 +645,7 @@ function GamePicker({ apps, error, selected, onSelect, disabled }: {
                     <span className={cl("picked-meta")}>{Farmer.executableFor(selected)}</span>
                 </div>
                 <button type="button" className={cl("ghost")} onClick={() => onSelect(null)} disabled={disabled}>
-                    Change
+                    {emptyPlaceholder != null ? "Auto-rotate" : "Change"}
                 </button>
             </div>
         );
@@ -643,7 +653,9 @@ function GamePicker({ apps, error, selected, onSelect, disabled }: {
 
     const placeholder = error != null
         ? "Game list unavailable"
-        : apps == null ? "Loading Discord's game list" : `Search ${apps.length.toLocaleString()} Windows games`;
+        : apps == null
+            ? "Loading Discord's game list"
+            : (emptyPlaceholder ?? `Search ${apps.length.toLocaleString()} Windows games`);
 
     return (
         <div className={cl("search")} ref={wrapRef}>
@@ -733,7 +745,33 @@ function liveView(status: FarmerStatus): LiveView {
     }
 
     const game = status.activeGame?.name ?? null;
-    const gameDetail = status.gamesTarget > 0 && status.mode !== "VARIETY"
+    const errorNote = status.errors > 0
+        ? `${status.errors} failed ${status.errors === 1 ? "request" : "requests"}`
+        : null;
+
+    const liveExtraCount = Math.max(0, status.concurrentGames - 1);
+    const liveGameLabel = game == null
+        ? "Starting game presence"
+        : liveExtraCount > 0
+            ? `Playing ${game} + ${liveExtraCount} more`
+            : `Playing ${game}`;
+    const liveRate = Math.max(1, status.concurrentGames);
+    const liveRemainingSec = Math.max(0, ((status.hoursTarget - status.hoursCredited) * 3_600) / liveRate);
+    const liveRightNote = !status.livePaused && liveRemainingSec > 0
+        ? `${formatDuration(liveRemainingSec).replace(/^about /, "~")} left`
+        : null;
+
+    const liveTime: LiveView = {
+        title: "Game Time · Live Idle",
+        detail: status.livePaused ? "Paused · check Activity Privacy above" : liveGameLabel,
+        rightNote: liveRightNote ?? errorNote,
+        current: status.hoursCredited,
+        target: status.hoursTarget,
+        unit: "hours",
+        paused: status.livePaused
+    };
+
+    const burstDetail = status.gamesTarget > 0 && status.mode !== "VARIETY"
         ? `${status.gamesCredited}/${status.gamesTarget} batch games · ${game ?? "Starting"}`
         : game;
 
@@ -748,13 +786,9 @@ function liveView(status: FarmerStatus): LiveView {
             ? "Paused · waiting for a viewer"
             : status.streamViewers === 1 ? "1 viewer · unpaused" : `${status.streamViewers} viewers · unpaused`;
 
-    const errorNote = status.errors > 0
-        ? `${status.errors} failed ${status.errors === 1 ? "request" : "requests"}`
-        : null;
-
     const time: LiveView = {
-        title: "Game Time",
-        detail: gameDetail,
+        title: "Game Time · Fast Burst",
+        detail: burstDetail,
         rightNote: errorNote,
         current: status.hoursCredited,
         target: status.hoursTarget,
@@ -781,12 +815,16 @@ function liveView(status: FarmerStatus): LiveView {
     };
 
     switch (status.mode) {
+        case "LIVE_TIME": return liveTime;
         case "GAME_TIME": return time;
         case "VARIETY": return variety;
         case "STREAM": return stream;
         default: {
             if (status.streamTarget > 0) {
                 return { ...stream, title: "Step 2 of 2 · Streaming" };
+            }
+            if (status.gamesTarget === 0 && status.concurrentGames > 0) {
+                return { ...liveTime, title: "Step 2 of 2 · Live Game Time" };
             }
             return { ...time, title: "Step 1 of 2 · Game Time & Variety" };
         }
@@ -1149,15 +1187,20 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
     const { apps, error: catalogueError, retry: retryCatalogue } = useCatalogue();
     const { status, progress } = useFarmerState();
     const refreshView = useForceUpdater();
+    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const [tab, setTab] = useState<Tab>("time");
-    const [timeStrategy, setTimeStrategy] = useState<TimeStrategy>("spread");
+    const [timeStrategy, setTimeStrategy] = useState<TimeStrategy>("live");
     const [goalMode, setGoalMode] = useState<GoalMode>("delta");
+    const [liveSelected, setLiveSelected] = useState<DetectableApp | null>(null);
+    const [liveTarget, setLiveTarget] = useState("20");
+    const [liveTouched, setLiveTouched] = useState(false);
+    const [liveConcurrent, setLiveConcurrent] = useState("1");
     const [selected, setSelected] = useState<DetectableApp | null>(null);
     const [spreadTarget, setSpreadTarget] = useState(String(Farmer.ETERNAL_HOURS));
     const [hoursPerGame, setHoursPerGame] = useState(String(Farmer.DEFAULT_HOURS_PER_GAME));
     const [singleTarget, setSingleTarget] = useState(String(Farmer.DEFAULT_SINGLE_GAME_HOURS));
-    const [singleChunk, setSingleChunk] = useState(String(Farmer.MAX_CHUNK_HOURS));
+    const [singleChunk, setSingleChunk] = useState(String(Farmer.DEFAULT_HOURS_PER_GAME));
     const [varietyCount, setVarietyCount] = useState(String(Farmer.UNIVERSALIST_GAMES));
     const [varietyMinutes, setVarietyMinutes] = useState(String(Farmer.DEFAULT_VARIETY_MINUTES));
     const [streamTarget, setStreamTarget] = useState("1");
@@ -1171,8 +1214,20 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
     const subtractExisting = goalMode === "delta";
     const personalization = isPersonalizationEnabled();
     const noTrackState = Farmer.getNoTrackStreamState();
+    const gamePrivacy = Farmer.getGamePrivacyState();
     const voice = useVoiceReadiness(tab === "stream" || tab === "all");
     const streamSources = useStreamSources(tab === "stream");
+
+    useEffect(() => () => {
+        if (copyTimerRef.current != null) clearTimeout(copyTimerRef.current);
+    }, []);
+
+    // Advance default Live Game Time target to the user's next unearned tier once progress syncs.
+    useEffect(() => {
+        if (liveTouched || progress.time.current <= 0) return;
+        const nextAt = progress.time.nextTier?.at ?? Farmer.ETERNAL_HOURS;
+        setLiveTarget(String(nextAt));
+    }, [progress.time.current, progress.time.nextTier, liveTouched]);
 
     // Advance default Stream target to the user's next unearned tier once progress syncs.
     useEffect(() => {
@@ -1188,6 +1243,9 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
         }
     }, [selectedSourceId, streamSources.loading, streamSources.sources]);
 
+    const liveHours = parseNumber(liveTarget, 0.1, Farmer.MAX_TARGET_HOURS, false);
+    const concurrentCount = parseNumber(liveConcurrent, 1, Farmer.MAX_CONCURRENT_LIVE_GAMES, true);
+
     const perGame = parseNumber(hoursPerGame, 1, Farmer.MAX_CHUNK_HOURS, true);
     const maxSpreadHours = apps != null && perGame != null ? apps.length * perGame : Farmer.MAX_TARGET_HOURS;
     const spreadHours = parseNumber(spreadTarget, 1, Math.max(1, maxSpreadHours), false);
@@ -1201,6 +1259,11 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
 
     const activeSource = streamSources.sources.find(item => item.id === selectedSourceId) ?? null;
     const sharingFullScreen = activeSource == null || activeSource.kind === "screen";
+
+    const liveNeededHours = liveHours == null
+        ? null
+        : subtractExisting ? Math.max(0, liveHours - progress.time.current) : liveHours;
+    const effectiveConcurrent = liveSelected != null ? 1 : (concurrentCount ?? 1);
 
     const spreadNeededHours = spreadHours == null
         ? null
@@ -1230,7 +1293,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
     const allMissingGames = Math.max(0, Farmer.UNIVERSALIST_GAMES - progress.variety.current);
     const allMissingStream = Math.max(0, Farmer.ETERNAL_HOURS - progress.stream.current);
     const allStepOneGames = allMissingHours > 0
-        ? Math.max(Math.ceil(allMissingHours / Farmer.DEFAULT_HOURS_PER_GAME), allMissingGames)
+        ? Math.min(apps?.length ?? Infinity, Math.max(Math.ceil(allMissingHours / Farmer.DEFAULT_HOURS_PER_GAME), allMissingGames))
         : allMissingGames;
     const allBatches = allStepOneGames > 0 ? Math.ceil(allStepOneGames / Farmer.BATCH_SIZE) : 0;
 
@@ -1239,7 +1302,8 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
             .then(() => {
                 setCopiedAlt(true);
                 showToast({ text: "Copied alt auto-watch script. Paste it into your alt's DevTools console.", variant: "success" });
-                setTimeout(() => setCopiedAlt(false), 2_500);
+                if (copyTimerRef.current != null) clearTimeout(copyTimerRef.current);
+                copyTimerRef.current = setTimeout(() => setCopiedAlt(false), 2_500);
             })
             .catch(() => {
                 showToast({ text: "Could not copy script to clipboard.", variant: "critical" });
@@ -1253,20 +1317,47 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
         }
     }
 
+    function fixActivitySharing() {
+        void Farmer.enableGameActivitySharing().then(ok => {
+            refreshView();
+            if (ok) showToast({ text: "Enabled Discord activity sharing.", variant: "success" });
+        });
+    }
+
+    function fixInvisibleStatus() {
+        void Farmer.setVisibleOnlineStatus().then(ok => {
+            refreshView();
+            if (ok) showToast({ text: "Switched Discord status to Online.", variant: "success" });
+        });
+    }
+
     const voiceStatusText = voice.problem != null
         ? voice.problem
         : voice.peersInChannel > 0
             ? `Connected to ${voice.channelName} · ${voice.peersInChannel} other ${voice.peersInChannel === 1 ? "person" : "people"} in call`
             : `Connected to ${voice.channelName} · alone in call (bring an alt so hours count)`;
 
-    const activeTimeValue = timeStrategy === "spread"
-        ? (spreadHours != null && !subtractExisting ? progress.time.current + spreadHours : spreadHours)
-        : (singleHours != null ? progress.time.current + singleHours : null);
+    const activeTimeValue = timeStrategy === "live"
+        ? (liveHours != null && !subtractExisting ? progress.time.current + liveHours : liveHours)
+        : timeStrategy === "spread"
+            ? (spreadHours != null && !subtractExisting ? progress.time.current + spreadHours : spreadHours)
+            : (singleHours != null ? progress.time.current + singleHours : null);
 
+    const liveAlreadyMet = liveNeededHours != null && liveNeededHours * 3_600_000 < 30_000;
     const spreadAlreadyMet = spreadNeededHours != null && spreadNeededHours * 3_600_000 < 60_000;
     const varietyAlreadyMet = varietyNeeded != null && varietyNeeded <= 0;
     const streamAlreadyMet = streamNeeded != null && streamNeeded * 3_600_000 < 30_000;
     const allAlreadyMet = allMissingHours < 1 && allMissingGames <= 0 && allMissingStream < 0.1;
+
+    const liveBlocker = noTrackState !== "ok"
+        ? "Enable badge tracking in NoTrack above"
+        : (liveSelected == null && apps == null ? "Loading game catalog..." : null);
+
+    const streamBlocker = voice.problem != null
+        ? voice.problem
+        : noTrackState !== "ok"
+            ? "Enable badge tracking in NoTrack above"
+            : null;
 
     return (
         <div className={cl("root", { "root-modal": isModal })}>
@@ -1309,14 +1400,42 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                 <Panel
                     key="time"
                     intro={
-                        timeStrategy === "spread"
-                            ? "Discord caps playtime per single game at 24 hours a day and sums across titles. BadgeFarmer subtracts your existing hours and spreads the remainder across unused Windows games."
-                            : "Logs sessions on one chosen game. Discord caps credit per game at about 24 hours per day."
+                        timeStrategy === "live"
+                            ? "Registers verified Windows games in RunningGameStore so Discord broadcasts real Playing status and periodic game heartbeats while the client stays open."
+                            : timeStrategy === "spread"
+                                ? "Posts non-overlapping 2-hour sessions with PE fingerprints across unused Windows games while broadcasting active presence."
+                                : "Posts non-overlapping sessions on one chosen game. Discord caps single-game credit around 24 hours per day."
                     }
                     action={
-                        timeStrategy === "spread" ? (
+                        timeStrategy === "live" ? (
                             <StartButton
-                                label={spreadAlreadyMet ? "Target reached" : "Start Game Time"}
+                                label={liveAlreadyMet ? "Target reached" : "Start Live Idle"}
+                                eta={
+                                    liveAlreadyMet
+                                        ? `At ${formatCount(progress.time.current)}h · pick a higher tier`
+                                        : liveBlocker != null
+                                            ? liveBlocker
+                                            : liveNeededHours != null
+                                                ? `${formatCount(liveNeededHours)}h remaining · ${formatDuration((liveNeededHours * 3_600) / effectiveConcurrent)}`
+                                                : null
+                                }
+                                disabled={
+                                    busy
+                                    || (liveSelected == null && apps == null)
+                                    || liveHours == null
+                                    || (liveSelected == null && concurrentCount == null)
+                                    || noTrackState !== "ok"
+                                    || liveAlreadyMet
+                                }
+                                onClick={() => void Farmer.startLiveGameTime(apps ?? [], liveHours!, {
+                                    specificApp: liveSelected,
+                                    concurrentGames: effectiveConcurrent,
+                                    subtractExisting
+                                })}
+                            />
+                        ) : timeStrategy === "spread" ? (
+                            <StartButton
+                                label={spreadAlreadyMet ? "Target reached" : "Start Fast Burst"}
                                 eta={
                                     spreadAlreadyMet
                                         ? `At ${formatCount(progress.time.current)}h · switch Goal mode to add more`
@@ -1337,17 +1456,96 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                         )
                     }
                 >
+                    {!gamePrivacy.activitySharingEnabled && (
+                        <div className={cl("callout", "callout-danger", "callout-row")}>
+                            <span>Activity sharing is off under Activity Privacy. Discord skips Game Time while your game status is hidden.</span>
+                            <button type="button" className={cl("ghost")} onClick={fixActivitySharing}>Enable sharing</button>
+                        </div>
+                    )}
+
+                    {gamePrivacy.isInvisible && (
+                        <div className={cl("callout", "callout-warn", "callout-row")}>
+                            <span>Your Discord status is Invisible. Switch to Online, Idle, or Do Not Disturb so Discord records game presence.</span>
+                            <button type="button" className={cl("ghost")} onClick={fixInvisibleStatus}>Go Online</button>
+                        </div>
+                    )}
+
+                    {!gamePrivacy.presenceEnabled && timeStrategy !== "live" && (
+                        <div className={cl("callout", "callout-warn", "callout-row")}>
+                            <span>Game presence is turned off in plugin settings. Enable it so Discord sees an active game session.</span>
+                            <button type="button" className={cl("ghost")} onClick={() => Farmer.setShowSpoofedPresence(true)}>Show status</button>
+                        </div>
+                    )}
+
+                    {timeStrategy === "live" && noTrackState === "disabled_in_settings" && (
+                        <div className={cl("callout", "callout-danger", "callout-row")}>
+                            <span>NoTrack has badge tracking off, blocking Discord's native game heartbeats.</span>
+                            <button type="button" className={cl("ghost")} onClick={fixNoTrack}>Enable in NoTrack</button>
+                        </div>
+                    )}
+
+                    {timeStrategy === "live" && noTrackState === "needs_restart" && (
+                        <div className={cl("callout", "callout-warn", "callout-row")}>
+                            <span>Reload Discord once so NoTrack's badge tracking change takes effect.</span>
+                            <button type="button" className={cl("ghost")} onClick={() => location.reload()}>Reload</button>
+                        </div>
+                    )}
+
                     <ModePills
                         options={[
-                            { id: "spread", label: "Spread across catalog (Recommended)" },
-                            { id: "single", label: "Single game (24h/day cap)" }
+                            { id: "live", label: "Live idle (Verified)" },
+                            { id: "spread", label: "Fast burst (Spread)" },
+                            { id: "single", label: "Single game" }
                         ]}
                         value={timeStrategy}
                         disabled={busy}
                         onChange={setTimeStrategy}
                     />
 
-                    {timeStrategy === "spread" ? (
+                    {timeStrategy === "live" ? (
+                        <>
+                            <ModePills
+                                options={[
+                                    { id: "delta", label: `Reach target (resumes from ${formatCount(progress.time.current)}h)` },
+                                    { id: "add", label: "Idle full duration on top" }
+                                ]}
+                                value={goalMode}
+                                disabled={busy}
+                                onChange={setGoalMode}
+                            />
+                            <GamePicker
+                                apps={apps}
+                                error={catalogueError}
+                                selected={liveSelected}
+                                onSelect={setLiveSelected}
+                                disabled={busy}
+                                emptyPlaceholder="Auto-rotate unused Windows games every 12h (or search to pin one)"
+                            />
+                            <div className={cl("row")}>
+                                <Field
+                                    label={subtractExisting ? "Target milestone" : "Hours to idle"}
+                                    suffix="hours"
+                                    value={liveTarget}
+                                    disabled={busy}
+                                    onChange={val => {
+                                        setLiveTouched(true);
+                                        setLiveTarget(val);
+                                    }}
+                                    hint="Saves verified progress every 24 seconds across restarts"
+                                    error={liveHours == null ? `Use 0.1 to ${Farmer.MAX_TARGET_HOURS.toLocaleString()}` : null}
+                                />
+                                <Field
+                                    label="Concurrent games"
+                                    suffix="games"
+                                    value={liveSelected != null ? "1" : liveConcurrent}
+                                    disabled={busy || liveSelected != null}
+                                    onChange={setLiveConcurrent}
+                                    hint={liveSelected != null ? "Pinned to 1 for a single chosen game" : "1 is standard; up to 5 run together in RunningGameStore"}
+                                    error={liveSelected == null && concurrentCount == null ? `Whole number, 1 to ${Farmer.MAX_CONCURRENT_LIVE_GAMES}` : null}
+                                />
+                            </div>
+                        </>
+                    ) : timeStrategy === "spread" ? (
                         <>
                             <ModePills
                                 options={[
@@ -1369,7 +1567,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                         spreadNeededHours != null
                                             ? (spreadAlreadyMet
                                                 ? `Already at ${formatCount(progress.time.current)} hours`
-                                                : `Sends ${formatCount(spreadNeededHours)}h across ${spreadGamesCount.toLocaleString()} fresh games`)
+                                                : `Queues ${formatCount(spreadNeededHours)}h across ${spreadGamesCount.toLocaleString()} unused games`)
                                             : undefined
                                     }
                                     error={spreadHours == null ? `Use 1 to ${maxSpreadHours.toLocaleString()}` : null}
@@ -1380,7 +1578,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                     value={hoursPerGame}
                                     disabled={busy}
                                     onChange={setHoursPerGame}
-                                    hint="Keep at 24 or under so each hour counts"
+                                    hint="2 to 4 hours per game matches natural sessions"
                                     error={perGame == null ? `Whole number, 1 to ${Farmer.MAX_CHUNK_HOURS}` : null}
                                 />
                             </div>
@@ -1390,12 +1588,12 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                             <GamePicker apps={apps} error={catalogueError} selected={selected} onSelect={setSelected} disabled={busy} />
                             {selected != null && todaySingleSent > 0 && (
                                 <div className={cl("callout", "callout-warn")}>
-                                    Already sent {todaySingleSent}h on {selected.name} today (UTC). Discord caps single-game credit around 24 hours per day.
+                                    Queued {todaySingleSent}h on {selected.name} today (UTC). Discord caps single-game credit around 24 hours per day.
                                 </div>
                             )}
                             {singleHours != null && singleHours > 24 && (
                                 <div className={cl("callout", "callout-warn")}>
-                                    Discord discards extra overlapping hours past ~24 hours per game per day. Switch to "Spread across catalog" above to unlock Eternal in one run.
+                                    Discord discards extra hours past ~24 hours per game per day. Switch to "Live idle" or "Fast burst (Spread)" above for higher milestones.
                                 </div>
                             )}
                             <div className={cl("row")}>
@@ -1414,7 +1612,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                     value={singleChunk}
                                     disabled={busy}
                                     onChange={setSingleChunk}
-                                    hint={`Batches up to ${Farmer.BATCH_SIZE} sessions per request`}
+                                    hint={`Batches up to ${Farmer.BATCH_SIZE} non-overlapping sessions`}
                                     error={chunk == null ? `Whole number, 1 to ${Farmer.MAX_CHUNK_HOURS}` : null}
                                 />
                             </div>
@@ -1428,7 +1626,11 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                         unit="hours"
                         disabled={busy}
                         onPick={target => {
-                            if (timeStrategy === "spread") {
+                            if (timeStrategy === "live") {
+                                setLiveTouched(true);
+                                setGoalMode("delta");
+                                setLiveTarget(String(target));
+                            } else if (timeStrategy === "spread") {
                                 setGoalMode("delta");
                                 setSpreadTarget(String(target));
                             } else {
@@ -1516,9 +1718,11 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                             eta={
                                 streamAlreadyMet
                                     ? `At ${formatCount(progress.stream.current)}h · pick a higher tier`
-                                    : streamNeeded != null
-                                        ? `${formatCount(streamNeeded)}h remaining · ${formatDuration(streamNeeded * 3_600)}`
-                                        : null
+                                    : streamBlocker != null
+                                        ? streamBlocker
+                                        : streamNeeded != null
+                                            ? `${formatCount(streamNeeded)}h remaining · ${formatDuration(streamNeeded * 3_600)}`
+                                            : null
                             }
                             disabled={busy || streamHours == null || voice.problem != null || noTrackState !== "ok" || streamAlreadyMet}
                             onClick={() => void Farmer.startStreamFarm(streamHours!, {
@@ -1665,7 +1869,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
             {tab === "all" && (
                 <Panel
                     key="all"
-                    intro="Calculates the missing hours and games from your current progress, completes Eternal and Universalist first, and transitions into Streaming."
+                    intro="Calculates the missing hours and games from your current progress, completes Variety and queues Game Time sessions first, then transitions into live Streaming or Live Game Time."
                     action={
                         <StartButton
                             label={allAlreadyMet ? "All three reached" : "Start all three"}
@@ -1674,7 +1878,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                     ? "Max tier reached on each track"
                                     : allBatches > 0
                                         ? `Step 1 takes ${formatDuration(allBatches * SECONDS_PER_BATCH)}`
-                                        : "Step 1 done · starts Streaming"
+                                        : "Step 1 done · starts live session"
                             }
                             disabled={busy || apps == null || allAlreadyMet}
                             onClick={() => void Farmer.maxAll(apps!, {
@@ -1687,21 +1891,23 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                 >
                     <ol className={cl("flow")}>
                         <li className={cl("flow-step")}>
-                            <span className={cl("flow-name")}>Game Time + Variety</span>
+                            <span className={cl("flow-name")}>Variety + Fast Burst</span>
                             <span className={cl("flow-note")}>
                                 {allMissingHours <= 0 && allMissingGames <= 0
                                     ? "Eternal (5,000h) and Universalist (100 games) are already reached; step skipped"
-                                    : `Sends +${Math.ceil(allMissingHours).toLocaleString()}h and claims ${allStepOneGames.toLocaleString()} unused Windows games to reach 5,000h + 100 games`}
+                                    : `Claims ${allStepOneGames.toLocaleString()} unused Windows games and queues +${Math.ceil(allMissingHours).toLocaleString()}h across non-overlapping sessions`}
                             </span>
                         </li>
                         <li className={cl("flow-step")}>
-                            <span className={cl("flow-name")}>Streaming</span>
+                            <span className={cl("flow-name")}>Live Session</span>
                             <span className={cl("flow-note")}>
-                                {allMissingStream <= 0
-                                    ? "Phenomenon (5,000h) is already reached"
-                                    : voice.problem == null && noTrackState === "ok"
-                                        ? `Goes live in ${voice.channelName} for the remaining ${Math.ceil(allMissingStream).toLocaleString()} hours`
-                                        : `Skipped unless you join a voice channel (with NoTrack badge tracking on) for the remaining ${Math.ceil(allMissingStream).toLocaleString()} hours`}
+                                {voice.problem == null && noTrackState === "ok" && allMissingStream > 0
+                                    ? `Goes live in ${voice.channelName} for the remaining ${Math.ceil(allMissingStream).toLocaleString()} stream hours`
+                                    : allMissingHours > 0 && noTrackState === "ok"
+                                        ? `Starts Live Game Time idle (${Math.ceil(allMissingHours).toLocaleString()}h remaining) until you join a voice channel for Streaming`
+                                        : allMissingStream <= 0
+                                            ? "Phenomenon (5,000h) is already reached"
+                                            : `Join a voice channel (with NoTrack badge tracking on) for the remaining ${Math.ceil(allMissingStream).toLocaleString()} stream hours`}
                             </span>
                         </li>
                     </ol>
@@ -1709,7 +1915,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
             )}
 
             <p className={cl("footnote")}>
-                Discord syncs Game Time and Variety badges within 24 to 48 hours, and Streaming within 48 hours. Runs stay hidden from your public status unless enabled in plugin settings.
+                Discord syncs Game Time and Variety badges within 24 to 48 hours, and Streaming within 48 hours. Keep Activity Sharing enabled so Discord credits live Game Time.
             </p>
         </div>
     );

@@ -8,6 +8,7 @@ https://github.com/aboveproof/BadgeFarmer
 
 import * as DataStore from "@api/DataStore";
 import { Settings } from "@api/Settings";
+import { getUserSettingLazy } from "@api/UserSettings";
 import { IS_WINDOWS } from "@utils/constants";
 import { Logger } from "@utils/Logger";
 import type { ApplicationStream, Channel, FluxStore, ProfileBadge, RunningGame } from "@vencord/discord-types";
@@ -44,8 +45,10 @@ import {
 } from "./badges";
 import {
     apiOrigin,
+    creditLiveGameHeartbeat,
     creditPlaytimeBatch,
     fingerprintFor,
+    generateExecutableFingerprint,
     isAnalyticsStubbed,
     MAX_SESSION_MS,
     MAX_SESSIONS_PER_BATCH,
@@ -54,6 +57,9 @@ import {
 } from "./science";
 
 const logger = new Logger("BadgeFarmer");
+
+const ShowCurrentGameSetting = getUserSettingLazy<boolean>("status", "showCurrentGame");
+const UserStatusSetting = getUserSettingLazy<string>("status", "status");
 
 const CATALOGUE_TIMEOUT_MS = 20_000;
 const DIRECTORY_FETCH_WAIT_MS = 4_500;
@@ -77,6 +83,12 @@ export interface StreamFarmConfig {
     subtractExisting?: boolean;
 }
 
+export interface LiveGameTimeConfig {
+    specificApp?: DetectableApp | null;
+    concurrentGames?: number;
+    subtractExisting?: boolean;
+}
+
 interface StreamOptions {
     pid: number | null;
     sourceId: string;
@@ -93,7 +105,8 @@ interface SavedStreamSettings {
 }
 
 interface StoredProgressLedger {
-    gameHours: number;
+    liveGameMs: number;
+    burstGameHours: number;
     varietyGames: number;
     streamMs: number;
     claimedGameIds: string[];
@@ -127,6 +140,12 @@ export interface AccountProgress {
     variety: TrackProgress;
     stream: TrackProgress;
     otherBadges: ProfileBadge[];
+}
+
+export interface GamePrivacyReadiness {
+    activitySharingEnabled: boolean;
+    isInvisible: boolean;
+    presenceEnabled: boolean;
 }
 
 interface BadgeDirectoryStoreShape extends FluxStore {
@@ -213,13 +232,14 @@ export interface DetectableApp {
     executables: DetectableExecutable[];
 }
 
-export interface SpoofedGame extends Omit<RunningGame, "distributor"> {
+export interface SpoofedGame extends RunningGame {
     id: string;
     pid: number;
     exeName: string;
     pidPath: number[];
     processName: string;
     start: number;
+    executableFingerprint?: string;
 }
 
 interface GameSpec {
@@ -228,11 +248,13 @@ interface GameSpec {
     exeName: string;
 }
 
-export type FarmerMode = "IDLE" | "GAME_TIME" | "VARIETY" | "STREAM" | "VIEWER" | "MAX_ALL";
+export type FarmerMode = "IDLE" | "LIVE_TIME" | "GAME_TIME" | "VARIETY" | "STREAM" | "VIEWER" | "MAX_ALL";
 
 export interface FarmerStatus {
     mode: FarmerMode;
     activeGame: SpoofedGame | null;
+    concurrentGames: number;
+    livePaused: boolean;
     hoursCredited: number;
     hoursTarget: number;
     gamesCredited: number;
@@ -259,7 +281,8 @@ export const ETERNAL_HOURS = TIME_TIERS[TIME_TIERS.length - 1].at;
 export const UNIVERSALIST_GAMES = VARIETY_TIERS[VARIETY_TIERS.length - 1].at;
 export const MAX_TARGET_HOURS = 1_000_000;
 export const MAX_CHUNK_HOURS = 24;
-export const DEFAULT_HOURS_PER_GAME = 20;
+export const MAX_CONCURRENT_LIVE_GAMES = 5;
+export const DEFAULT_HOURS_PER_GAME = 2;
 export const DEFAULT_SINGLE_GAME_HOURS = 24;
 export const DEFAULT_VARIETY_MINUTES = 5;
 export const BATCH_SIZE = MAX_SESSIONS_PER_BATCH;
@@ -268,6 +291,11 @@ const REQUEST_DELAY_MS = 550;
 const RETRY_DELAY_MS = 3_000;
 const MAX_RATE_LIMIT_WAIT_MS = 30_000;
 const MAX_FAILED_BATCHES = 5;
+
+const LIVE_TICK_MS = 8_000;
+const LIVE_SAVE_INTERVAL_MS = 24_000;
+const LIVE_ROTATE_MS = 12 * 60 * 60 * 1_000;
+const LIVE_FALLBACK_HEARTBEAT_MS = 15 * 60 * 1_000;
 
 const STREAM_CHECKPOINT_MS = 2 * 60 * 60 * 1_000;
 const STREAM_REJOIN_GAP_MS = 2_500;
@@ -316,6 +344,8 @@ export const ALT_WATCH_SNIPPET = `(() => {
 
 let mode: FarmerMode = "IDLE";
 let activeGame: SpoofedGame | null = null;
+let concurrentGames = 0;
+let livePaused = false;
 let hoursCredited = 0;
 let hoursTarget = 0;
 let gamesCredited = 0;
@@ -334,13 +364,19 @@ let runId = 0;
 let runAbort: AbortController | null = null;
 let cursor = 0;
 let ownsStream = false;
-let dispatchedDebugPresence = false;
-let showSpoofedPresence = false;
+let showSpoofedPresence = true;
 let savedStreamSettings: SavedStreamSettings | null = null;
+
+const spoofedPids = new Set<number>();
+let currentSpoofedGames: SpoofedGame[] = [];
+let dispatchingSpoofedGames = false;
+let watchingRunningGamesGuard = false;
+let unloadFlushHook: (() => void) | null = null;
 
 let cataloguePromise: Promise<DetectableApp[]> | null = null;
 const memoryLedgers = new Map<string, StoredProgressLedger>();
 let cachedProfileUserId: string | null = null;
+let cachedDirectoryUserId: string | null = null;
 let cachedRawBadges: ProfileBadge[] = [];
 let cachedFallbackDirectory: DirectoryBadgeInput[] = [];
 let cachedSyncedAt: number | null = null;
@@ -348,15 +384,72 @@ let progressLoading = false;
 
 const listeners = new Set<() => void>();
 
+export function getShowSpoofedPresence(): boolean {
+    return showSpoofedPresence;
+}
+
 export function setShowSpoofedPresence(show: boolean): void {
     showSpoofedPresence = show;
-    if (!show && dispatchedDebugPresence) {
-        dispatchedDebugPresence = false;
-        try {
-            FluxDispatcher.dispatch({ type: "RUNNING_GAME_SET_DEBUG_GAME", game: null });
-        } catch {
-            // Ignore cleanup errors.
+    try {
+        const pluginStore = Settings.plugins?.BadgeFarmer as { showSpoofedPresence?: boolean; } | undefined;
+        if (pluginStore != null && pluginStore.showSpoofedPresence !== show) {
+            pluginStore.showSpoofedPresence = show;
         }
+    } catch {
+        // Ignore settings write failures before initialization.
+    }
+    if (!show && currentSpoofedGames.length > 0) {
+        clearSpoofedRunningGames();
+    }
+    notify();
+}
+
+export function getGamePrivacyState(): GamePrivacyReadiness {
+    let activitySharingEnabled = true;
+    let isInvisible = false;
+
+    try {
+        const sharing = ShowCurrentGameSetting?.getSetting?.();
+        if (typeof sharing === "boolean") activitySharingEnabled = sharing;
+    } catch {
+        // Keep permissive default when UserSettingsAPI is not ready yet.
+    }
+
+    try {
+        const status = UserStatusSetting?.getSetting?.();
+        if (status === "invisible") isInvisible = true;
+    } catch {
+        // Keep default when status setting has not loaded yet.
+    }
+
+    return {
+        activitySharingEnabled,
+        isInvisible,
+        presenceEnabled: showSpoofedPresence
+    };
+}
+
+export async function enableGameActivitySharing(): Promise<boolean> {
+    try {
+        if (typeof ShowCurrentGameSetting?.updateSetting !== "function") return false;
+        await ShowCurrentGameSetting.updateSetting(true);
+        notify();
+        return true;
+    } catch (error) {
+        logger.warn("Could not enable activity sharing", error);
+        return false;
+    }
+}
+
+export async function setVisibleOnlineStatus(): Promise<boolean> {
+    try {
+        if (typeof UserStatusSetting?.updateSetting !== "function") return false;
+        await UserStatusSetting.updateSetting("online");
+        notify();
+        return true;
+    } catch (error) {
+        logger.warn("Could not switch online status", error);
+        return false;
     }
 }
 
@@ -379,6 +472,8 @@ export function getStatus(): FarmerStatus {
     return {
         mode,
         activeGame,
+        concurrentGames,
+        livePaused,
         hoursCredited,
         hoursTarget,
         gamesCredited,
@@ -435,7 +530,8 @@ export function enableNoTrackBadgeTracking(): boolean {
 
 function emptyLedger(): StoredProgressLedger {
     return {
-        gameHours: 0,
+        liveGameMs: 0,
+        burstGameHours: 0,
         varietyGames: 0,
         streamMs: 0,
         claimedGameIds: [],
@@ -452,7 +548,7 @@ function utcDayKey(): string {
 
 function sanitizeLedger(raw: unknown): StoredProgressLedger {
     if (raw == null || typeof raw !== "object") return emptyLedger();
-    const obj = raw as Partial<StoredProgressLedger>;
+    const obj = raw as Partial<StoredProgressLedger> & { gameHours?: unknown; };
     const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
     const optNum = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
 
@@ -475,8 +571,13 @@ function sanitizeLedger(raw: unknown): StoredProgressLedger {
         }
     }
 
+    // Legacy v2 ledgers stored unconfirmed /science hours in gameHours; keep them in burstGameHours
+    // so they appear as queued rather than locking the verified progress total at 5,000h.
+    const legacyBurst = typeof obj.liveGameMs === "number" ? 0 : num(obj.gameHours);
+
     return {
-        gameHours: num(obj.gameHours),
+        liveGameMs: num(obj.liveGameMs),
+        burstGameHours: Math.max(num(obj.burstGameHours), legacyBurst),
         varietyGames: Math.max(num(obj.varietyGames), claimed.length),
         streamMs: num(obj.streamMs),
         claimedGameIds: claimed.slice(-15_000),
@@ -528,14 +629,16 @@ function persistLedgerSync(userId: string, ledger: StoredProgressLedger): void {
     void DataStore.set(`${LEDGER_KEY_PREFIX}${userId}`, ledger).catch(() => undefined);
 }
 
-/** Reads verified numeric game IDs Discord has already detected on this PC in RunningGameStore. */
+/** Reads verified numeric game IDs Discord detected on this PC (excluding virtual BadgeFarmer PIDs). */
 export function getClientSeenGameIds(): Set<string> {
     const ids = new Set<string>();
     try {
         const seen = RunningGameStore?.getGamesSeen?.(true) ?? [];
         const runningGames = RunningGameStore?.getRunningGames?.() ?? [];
         for (const item of [...(Array.isArray(seen) ? seen : []), ...(Array.isArray(runningGames) ? runningGames : [])]) {
-            if (item != null && !item.isLauncher && typeof item.id === "string" && /^\d+$/.test(item.id)) {
+            if (item == null || item.isLauncher) continue;
+            if (typeof item.pid === "number" && spoofedPids.has(item.pid)) continue;
+            if (typeof item.id === "string" && /^\d+$/.test(item.id)) {
                 ids.add(item.id);
             }
         }
@@ -670,6 +773,11 @@ function extractDirectoryListFromBody(body: unknown): DirectoryBadgeInput[] {
 }
 
 async function triggerBadgeDirectoryFetch(userId: string, forceNetwork: boolean): Promise<void> {
+    if (cachedDirectoryUserId !== userId) {
+        cachedDirectoryUserId = userId;
+        cachedFallbackDirectory = [];
+    }
+
     const store = getBadgeDirectoryStore();
     const existing = readDirectoryEntriesFromStore(userId);
     if (!forceNetwork && (existing.length > 0 || cachedFallbackDirectory.length > 0)) return;
@@ -720,6 +828,7 @@ async function triggerBadgeDirectoryFetch(userId: string, forceNetwork: boolean)
             const res = await RestAPI.get({ url });
             const extracted = extractDirectoryListFromBody(res?.body);
             if (extracted.length > 0) {
+                cachedDirectoryUserId = userId;
                 cachedFallbackDirectory = extracted;
                 return;
             }
@@ -742,24 +851,27 @@ function buildTrackProgress(
     const profileFloor = detected?.parsedFloor ?? 0;
 
     const seenFloor = track === "variety" ? clientSeenCount : 0;
-    const trackedTotal = track === "time"
-        ? ledger.gameHours
+    const verifiedTracked = track === "time"
+        ? ledger.liveGameMs / 3_600_000
         : track === "variety"
             ? Math.max(ledger.varietyGames, ledger.claimedGameIds.length)
             : ledger.streamMs / 3_600_000;
+    const queuedTotal = track === "time"
+        ? Math.max(verifiedTracked, ledger.burstGameHours)
+        : verifiedTracked;
     const manualBaseline = track === "time"
         ? ledger.manualTimeHours
         : track === "variety"
             ? ledger.manualVarietyGames
             : ledger.manualStreamHours;
 
-    const rawCurrent = Math.max(profileFloor, seenFloor, trackedTotal, manualBaseline ?? 0);
+    const rawCurrent = Math.max(profileFloor, seenFloor, verifiedTracked, manualBaseline ?? 0);
     const current = track === "variety"
         ? Math.floor(rawCurrent)
         : Math.round(rawCurrent * 10) / 10;
 
     const baselineFloor = Math.max(profileFloor, seenFloor, manualBaseline ?? 0);
-    const rawPending = Math.max(0, trackedTotal - baselineFloor);
+    const rawPending = Math.max(0, queuedTotal - baselineFloor);
     const pendingSync = track === "variety"
         ? Math.floor(rawPending)
         : Math.round(rawPending * 10) / 10;
@@ -775,7 +887,7 @@ function buildTrackProgress(
         profileTier,
         profileFloor,
         clientSeenGames: seenFloor,
-        trackedTotal,
+        trackedTotal: verifiedTracked,
         manualBaseline,
         current,
         pendingSync,
@@ -789,6 +901,7 @@ function buildTrackProgress(
 export function getAccountProgress(): AccountProgress {
     const userId = UserStore?.getCurrentUser?.()?.id ?? null;
     if (userId != null && cachedProfileUserId !== userId) {
+        cachedRawBadges = [];
         try {
             const storeBadges = UserProfileStore?.getUserProfile?.(userId)?.badges;
             if (Array.isArray(storeBadges)) {
@@ -804,8 +917,9 @@ export function getAccountProgress(): AccountProgress {
     const clientSeenIds = getClientSeenGameIds();
     const unionVarietyIds = new Set<string>([...clientSeenIds, ...ledger.claimedGameIds]);
 
+    const fallbackEntries = userId != null && cachedDirectoryUserId === userId ? cachedFallbackDirectory : [];
     const directoryEntries = userId != null
-        ? [...readDirectoryEntriesFromStore(userId), ...cachedFallbackDirectory]
+        ? [...readDirectoryEntriesFromStore(userId), ...fallbackEntries]
         : [];
     const profileBadges = userId != null
         ? (UserProfileStore?.getUserProfile?.(userId)?.badges ?? (cachedProfileUserId === userId ? cachedRawBadges : []))
@@ -1114,12 +1228,16 @@ export function shuffled<T>(items: readonly T[], count = items.length): T[] {
  * Selects count unique games, skipping both RunningGameStore seen games and prior claimed
  * IDs first so neither real games nor prior runs get double-farmed.
  */
-export async function selectFreshGames(apps: readonly DetectableApp[], count: number): Promise<DetectableApp[]> {
+export async function selectFreshGames(
+    apps: readonly DetectableApp[],
+    count: number,
+    excludeIds?: ReadonlySet<string>
+): Promise<DetectableApp[]> {
     const desired = Math.min(Math.max(1, Math.floor(count)), apps.length);
     const userId = UserStore?.getCurrentUser?.()?.id ?? "anon";
     const ledger = await ensureLedger(userId);
     const clientSeen = getClientSeenGameIds();
-    const usedSet = new Set<string>([...clientSeen, ...ledger.claimedGameIds]);
+    const usedSet = new Set<string>([...clientSeen, ...ledger.claimedGameIds, ...(excludeIds ?? [])]);
 
     const nonLaunchers = apps.filter(app => !usedSet.has(app.id) && app.executables.some(e => !isLauncherExe(e)));
     const nonLauncherSet = new Set(nonLaunchers.map(app => app.id));
@@ -1131,7 +1249,7 @@ export async function selectFreshGames(apps: readonly DetectableApp[], count: nu
         const chosenIds = new Set(chosen.map(app => app.id));
         for (const gid of ledger.claimedGameIds) {
             const found = byId.get(gid);
-            if (found != null && !chosenIds.has(found.id) && !clientSeen.has(found.id)) {
+            if (found != null && !chosenIds.has(found.id) && !clientSeen.has(found.id) && !excludeIds?.has(found.id)) {
                 chosen.push(found);
                 chosenIds.add(found.id);
                 if (chosen.length >= desired) break;
@@ -1139,7 +1257,7 @@ export async function selectFreshGames(apps: readonly DetectableApp[], count: nu
         }
         if (chosen.length < desired) {
             for (const app of shuffled(apps)) {
-                if (!chosenIds.has(app.id)) {
+                if (!chosenIds.has(app.id) && !excludeIds?.has(app.id)) {
                     chosen.push(app);
                     chosenIds.add(app.id);
                     if (chosen.length >= desired) break;
@@ -1151,7 +1269,7 @@ export async function selectFreshGames(apps: readonly DetectableApp[], count: nu
     return chosen;
 }
 
-async function recordBatchProgress(options: {
+async function recordBurstProgress(options: {
     addedHours: number;
     claimedIds: readonly string[];
     singleGameId?: string;
@@ -1163,8 +1281,8 @@ async function recordBatchProgress(options: {
     const ledger = await ensureLedger(userId);
 
     if (options.addedHours > 0) {
-        const baseHours = Math.max(ledger.gameHours, currentProgress.time.current);
-        ledger.gameHours = Math.round((baseHours + options.addedHours) * 100) / 100;
+        const baseHours = Math.max(ledger.burstGameHours, currentProgress.time.current);
+        ledger.burstGameHours = Math.round((baseHours + options.addedHours) * 100) / 100;
     }
 
     if (options.singleGameId != null && options.addedHours > 0) {
@@ -1189,6 +1307,22 @@ async function recordBatchProgress(options: {
     await persistLedger(userId, ledger);
 }
 
+function recordLiveGameDeltaSync(deltaMs: number, floorMs: number, gameIds: readonly string[]): void {
+    if (deltaMs <= 0) return;
+    const userId = UserStore?.getCurrentUser?.()?.id;
+    if (userId == null) return;
+    const ledger = memoryLedgers.get(userId) ?? emptyLedger();
+    ledger.liveGameMs = Math.max(ledger.liveGameMs, floorMs) + deltaMs;
+
+    if (gameIds.length > 0) {
+        const pickedSet = new Set(gameIds);
+        ledger.claimedGameIds = [...ledger.claimedGameIds.filter(gid => !pickedSet.has(gid)), ...gameIds];
+        ledger.varietyGames = Math.max(ledger.varietyGames, ledger.claimedGameIds.length);
+    }
+
+    persistLedgerSync(userId, ledger);
+}
+
 function recordStreamDeltaSync(deltaMs: number, floorMs: number): void {
     if (deltaMs <= 0) return;
     const userId = UserStore?.getCurrentUser?.()?.id;
@@ -1198,58 +1332,188 @@ function recordStreamDeltaSync(deltaMs: number, floorMs: number): void {
     persistLedgerSync(userId, ledger);
 }
 
-function buildGame(app: GameSpec, startedAt: number): SpoofedGame {
+function buildSpoofedGame(app: GameSpec, startedAt: number, fingerprint?: string): SpoofedGame {
     const folder = app.name.replace(/[<>:"/\\|?*]/g, "").trim().toLowerCase() || "game";
-    const pid = 10_000 + Math.floor(Math.random() * 40_000);
-    const exePath = `c:/program files/${folder}/${app.exeName}`;
+    const normalizedRel = app.exeName.replace(/\\/g, "/");
+    const baseExe = normalizedRel.replace(/^.*\//, "") || "game.exe";
+    const pid = 12_000 + Math.floor(Math.random() * 48_000);
+    const exePath = `c:/program files/${folder}/${normalizedRel}`;
 
-    return {
+    const built: SpoofedGame = {
         id: app.id,
         name: app.name,
-        exeName: app.exeName,
+        exeName: baseExe,
         exePath,
-        cmdLine: exePath,
-        processName: app.name,
+        cmdLine: `"${exePath}"`,
+        processName: baseExe.replace(/\.exe$/i, "") || app.name,
+        distributor: "steam",
         pid,
         pidPath: [pid],
         start: startedAt,
-        lastFocused: Math.floor(startedAt / 1_000),
+        lastFocused: Math.floor(Date.now() / 1_000),
         lastLaunched: startedAt,
-        nativeProcessObserverId: -1,
+        nativeProcessObserverId: 1,
         hidden: false,
         isLauncher: false,
         elevated: false,
         sandboxed: false
     };
+
+    if (fingerprint != null && fingerprint !== "") {
+        built.executableFingerprint = fingerprint;
+    }
+
+    return built;
 }
 
-function showGame(game: SpoofedGame | null): void {
-    if (game != null) fingerprintFor(game.id);
-    activeGame = game;
-
-    if (game != null && !showSpoofedPresence) return;
-    if (game == null && !dispatchedDebugPresence) return;
-
+function readRealRunningGames(): RunningGame[] {
     try {
-        FluxDispatcher.dispatch({ type: "RUNNING_GAME_SET_DEBUG_GAME", game });
-        dispatchedDebugPresence = game != null;
+        const current = RunningGameStore?.getRunningGames?.() ?? [];
+        if (!Array.isArray(current)) return [];
+        return current.filter(item => item != null && (typeof item.pid !== "number" || !spoofedPids.has(item.pid)));
+    } catch {
+        return [];
+    }
+}
+
+function detachRunningGamesGuard(): void {
+    if (!watchingRunningGamesGuard) return;
+    watchingRunningGamesGuard = false;
+    try {
+        FluxDispatcher.unsubscribe("RUNNING_GAMES_CHANGE", onExternalRunningGamesChange);
+    } catch {
+        // Ignore unsubscribe failures.
+    }
+}
+
+function onExternalRunningGamesChange(): void {
+    if (dispatchingSpoofedGames || !running || !showSpoofedPresence || currentSpoofedGames.length === 0) return;
+
+    // Re-attach virtual games if Discord's native OS process scanner replaced RunningGameStore's snapshot.
+    queueMicrotask(() => {
+        if (dispatchingSpoofedGames || !running || !showSpoofedPresence || currentSpoofedGames.length === 0) return;
+        try {
+            const liveList = RunningGameStore?.getRunningGames?.() ?? [];
+            const livePids = new Set(
+                (Array.isArray(liveList) ? liveList : [])
+                    .map(g => g?.pid)
+                    .filter((p): p is number => typeof p === "number")
+            );
+            const missing = currentSpoofedGames.filter(g => !livePids.has(g.pid));
+            if (missing.length === 0) return;
+
+            const realGames = readRealRunningGames();
+            dispatchingSpoofedGames = true;
+            try {
+                FluxDispatcher.dispatch({
+                    type: "RUNNING_GAMES_CHANGE",
+                    added: missing,
+                    removed: [],
+                    games: [...realGames, ...currentSpoofedGames]
+                });
+            } finally {
+                dispatchingSpoofedGames = false;
+            }
+        } catch (error) {
+            logger.warn("Could not re-attach running game presence", error);
+        }
+    });
+}
+
+function syncSpoofedRunningGames(nextGames: SpoofedGame[], forceShow = false): void {
+    for (const item of nextGames) fingerprintFor(item.id);
+    activeGame = nextGames[0] ?? null;
+    concurrentGames = nextGames.length;
+
+    const shouldBroadcast = nextGames.length > 0 && (showSpoofedPresence || forceShow);
+    if (!shouldBroadcast) {
+        clearSpoofedRunningGames(activeGame != null);
+        return;
+    }
+
+    const nowSec = Math.floor(Date.now() / 1_000);
+    for (const item of nextGames) item.lastFocused = nowSec;
+
+    const nextPidSet = new Set(nextGames.map(item => item.pid));
+    const prevPidSet = new Set(currentSpoofedGames.map(item => item.pid));
+    const added = nextGames.filter(item => !prevPidSet.has(item.pid));
+    const removed = currentSpoofedGames.filter(item => !nextPidSet.has(item.pid));
+    const realGames = readRealRunningGames();
+
+    for (const item of nextGames) spoofedPids.add(item.pid);
+    currentSpoofedGames = [...nextGames];
+
+    if (!watchingRunningGamesGuard) {
+        watchingRunningGamesGuard = true;
+        FluxDispatcher.subscribe("RUNNING_GAMES_CHANGE", onExternalRunningGamesChange);
+    }
+
+    dispatchingSpoofedGames = true;
+    try {
+        FluxDispatcher.dispatch({
+            type: "RUNNING_GAMES_CHANGE",
+            added,
+            removed,
+            games: [...realGames, ...nextGames]
+        });
+        FluxDispatcher.dispatch({
+            type: "RUNNING_GAME_SET_DEBUG_GAME",
+            game: nextGames[0] ?? null
+        });
     } catch (error) {
-        logger.warn("Could not update debug game presence", error);
+        logger.warn("Could not broadcast running game presence", error);
+    } finally {
+        dispatchingSpoofedGames = false;
+    }
+
+    for (const old of removed) spoofedPids.delete(old.pid);
+}
+
+function clearSpoofedRunningGames(keepActiveLabel = false): void {
+    detachRunningGamesGuard();
+    if (!keepActiveLabel) {
+        activeGame = null;
+        concurrentGames = 0;
+    }
+
+    if (currentSpoofedGames.length === 0) return;
+
+    const removed = currentSpoofedGames;
+    const realGames = readRealRunningGames();
+    currentSpoofedGames = [];
+
+    dispatchingSpoofedGames = true;
+    try {
+        FluxDispatcher.dispatch({
+            type: "RUNNING_GAMES_CHANGE",
+            added: [],
+            removed,
+            games: realGames
+        });
+        FluxDispatcher.dispatch({
+            type: "RUNNING_GAME_SET_DEBUG_GAME",
+            game: null
+        });
+    } catch (error) {
+        logger.warn("Could not clear spoofed game presence", error);
+    } finally {
+        dispatchingSpoofedGames = false;
+        spoofedPids.clear();
+    }
+}
+
+function showSingleBurstGame(game: SpoofedGame | null): void {
+    if (game == null) {
+        clearSpoofedRunningGames(false);
+    } else {
+        syncSpoofedRunningGames([game], false);
     }
 }
 
 function nextSlotStart(durationMs: number): number {
-    const now = Date.now();
-    const floor = now - MAX_SESSION_MS;
-    if (durationMs >= MAX_SESSION_MS) {
-        cursor = floor;
-        return floor;
-    }
-    if (cursor - durationMs < floor) {
-        cursor = now - Math.floor(Math.random() * 30_000);
-    }
-    cursor -= durationMs;
-    return Math.max(cursor, floor);
+    const gapMs = 20_000 + Math.floor(Math.random() * 70_000);
+    cursor = Math.max(MIN_DURATION_MS, cursor - durationMs - gapMs);
+    return cursor;
 }
 
 function readRetryAfterMs(error: unknown): number | null {
@@ -1300,8 +1564,224 @@ async function withRetry(id: number, label: string, action: () => Promise<void>)
 }
 
 /**
- * Spreads neededHours across unique detectable Windows games (each <= 24h) starting from startHours
- * so Discord's daily per-game aggregation cap never discards overlapping sessions and prior progress is preserved.
+ * Runs verified real-time Game Time by holding real RUNNING_GAMES_CHANGE entries in RunningGameStore
+ * so Discord broadcasts live Gateway Playing presence and native periodic game heartbeats.
+ */
+async function runLiveGameTime(
+    id: number,
+    apps: readonly DetectableApp[],
+    startHours: number,
+    neededHours: number,
+    config: LiveGameTimeConfig = {}
+): Promise<boolean> {
+    const startMs = Math.round(startHours * 3_600_000);
+    const neededMs = Math.round(neededHours * 3_600_000);
+    const totalTargetMs = startMs + neededMs;
+    const slotCount = config.specificApp != null
+        ? 1
+        : Math.min(MAX_CONCURRENT_LIVE_GAMES, Math.max(1, Math.floor(config.concurrentGames ?? 1)));
+
+    const noTrackState = getNoTrackStreamState();
+    if (noTrackState === "disabled_in_settings") {
+        lastError = 'NoTrack blocks badge heartbeats. Click "Enable in NoTrack" and reload Discord first.';
+        notify();
+        return false;
+    }
+    if (noTrackState === "needs_restart") {
+        lastError = "Reload Discord once so NoTrack's badge tracking change takes effect.";
+        notify();
+        return false;
+    }
+
+    const userId = UserStore?.getCurrentUser?.()?.id ?? "";
+    hoursCredited = startHours;
+    hoursTarget = Math.round((totalTargetMs / 3_600_000) * 10) / 10;
+    livePaused = false;
+    notify();
+
+    let sawNativeHeartbeat = false;
+    const onTrackEvent = (payload: unknown) => {
+        const evt = (payload as { event?: unknown; } | null)?.event;
+        if (evt === "running_game_heartbeat" || evt === "launch_game") {
+            sawNativeHeartbeat = true;
+        }
+    };
+    FluxDispatcher.subscribe("TRACK", onTrackEvent);
+
+    const rotatedSet = new Set<string>();
+    let activeSpecs: GameSpec[] = [];
+    let sessionIds: string[] = [];
+    let sentFallbackInitial = false;
+    let fallbackBucketMs = 0;
+    let lastFallbackBeatAt = Date.now();
+    let lastRotateAt = Date.now();
+    let sessionLiveMs = 0;
+    let unsavedDeltaMs = 0;
+    let lastSaveAt = Date.now();
+    let lastTick = Date.now();
+
+    const mountGames = async (specs: GameSpec[]) => {
+        const startedAt = Date.now();
+        const built: SpoofedGame[] = [];
+        for (const spec of specs) {
+            const fp = userId !== "" ? await generateExecutableFingerprint(userId, spec) : "";
+            built.push(buildSpoofedGame(spec, startedAt, fp));
+            rotatedSet.add(spec.id);
+        }
+        activeSpecs = specs;
+        sessionIds = specs.map(() => crypto.randomUUID());
+        sentFallbackInitial = false;
+        fallbackBucketMs = 0;
+        lastFallbackBeatAt = startedAt;
+        lastRotateAt = startedAt;
+        syncSpoofedRunningGames(built, true);
+    };
+
+    const flushFallbackFinal = async () => {
+        if (!sentFallbackInitial || fallbackBucketMs < MIN_DURATION_MS || activeSpecs.length === 0) return;
+        const elapsed = fallbackBucketMs;
+        fallbackBucketMs = 0;
+        for (let idx = 0; idx < activeSpecs.length; idx++) {
+            try {
+                await creditLiveGameHeartbeat(activeSpecs[idx], sessionIds[idx], elapsed, { final: true });
+            } catch {
+                // Best-effort final heartbeat on stop or rotation.
+            }
+        }
+    };
+
+    unloadFlushHook = () => {
+        if (unsavedDeltaMs > 0) {
+            recordLiveGameDeltaSync(
+                unsavedDeltaMs,
+                startMs + sessionLiveMs - unsavedDeltaMs,
+                activeSpecs.map(spec => spec.id)
+            );
+            unsavedDeltaMs = 0;
+        }
+    };
+
+    try {
+        const initialApps = config.specificApp != null
+            ? [config.specificApp]
+            : await selectFreshGames(apps, slotCount);
+        if (!alive(id) || initialApps.length === 0) return false;
+
+        await mountGames(initialApps.map(specFor));
+        notify();
+
+        while (alive(id) && sessionLiveMs < neededMs) {
+            const now = Date.now();
+            const privacy = getGamePrivacyState();
+
+            if (!privacy.activitySharingEnabled || privacy.isInvisible) {
+                lastTick = now;
+                livePaused = true;
+                lastError = !privacy.activitySharingEnabled
+                    ? 'Activity sharing is off. Click "Enable activity sharing" so Discord counts live Game Time.'
+                    : 'Your Discord status is Invisible. Click "Go Online" so Discord broadcasts your game session.';
+                notify();
+                await wait(4_000, runAbort?.signal);
+                continue;
+            }
+
+            // Ensure virtual game entries stay fresh in RunningGameStore.
+            if (currentSpoofedGames.length > 0) {
+                const liveList = RunningGameStore?.getRunningGames?.() ?? [];
+                const livePids = new Set(
+                    (Array.isArray(liveList) ? liveList : [])
+                        .map(g => g?.pid)
+                        .filter((p): p is number => typeof p === "number")
+                );
+                if (currentSpoofedGames.some(g => !livePids.has(g.pid))) {
+                    syncSpoofedRunningGames(currentSpoofedGames, true);
+                } else {
+                    const sec = Math.floor(now / 1_000);
+                    for (const g of currentSpoofedGames) g.lastFocused = sec;
+                }
+            }
+
+            const wallDelta = Math.min(Math.max(0, now - lastTick), LIVE_TICK_MS * 3);
+            lastTick = now;
+            const creditedDelta = wallDelta * activeSpecs.length;
+
+            sessionLiveMs += creditedDelta;
+            unsavedDeltaMs += creditedDelta;
+            fallbackBucketMs += wallDelta;
+            hoursCredited = Math.min(totalTargetMs, startMs + sessionLiveMs) / 3_600_000;
+            livePaused = false;
+            if (lastError != null) lastError = null;
+
+            if (now - lastSaveAt >= LIVE_SAVE_INTERVAL_MS && unsavedDeltaMs > 0) {
+                recordLiveGameDeltaSync(
+                    unsavedDeltaMs,
+                    startMs + sessionLiveMs - unsavedDeltaMs,
+                    activeSpecs.map(spec => spec.id)
+                );
+                unsavedDeltaMs = 0;
+                lastSaveAt = now;
+            }
+
+            // On web, Vesktop, or Linux builds where Discord's C++ process observer does not emit
+            // native TRACK heartbeats, emit real-time heartbeats synchronized with the live session.
+            if (!sawNativeHeartbeat && now - lastFallbackBeatAt >= LIVE_FALLBACK_HEARTBEAT_MS && fallbackBucketMs >= MIN_DURATION_MS) {
+                const beatMs = fallbackBucketMs;
+                fallbackBucketMs = 0;
+                lastFallbackBeatAt = now;
+                for (let idx = 0; idx < activeSpecs.length && alive(id); idx++) {
+                    try {
+                        if (!sentFallbackInitial) {
+                            await creditLiveGameHeartbeat(activeSpecs[idx], sessionIds[idx], 0, {
+                                initial: true,
+                                sendLaunch: true
+                            });
+                        }
+                        await creditLiveGameHeartbeat(activeSpecs[idx], sessionIds[idx], beatMs, {
+                            initial: false,
+                            final: false
+                        });
+                    } catch (error) {
+                        logger.warn("Live heartbeat fallback tick failed", error);
+                    }
+                }
+                sentFallbackInitial = true;
+            }
+
+            // Rotate fresh catalog games every 12 hours so multi-day runs avoid the 24h/day per-game cap.
+            if (config.specificApp == null && now - lastRotateAt >= LIVE_ROTATE_MS && sessionLiveMs < neededMs) {
+                await flushFallbackFinal();
+                const nextPool = await selectFreshGames(apps, slotCount, rotatedSet);
+                if (alive(id) && nextPool.length > 0) {
+                    await mountGames(nextPool.map(specFor));
+                    lastTick = Date.now();
+                }
+            }
+
+            notify();
+            await wait(Math.min(LIVE_TICK_MS, Math.max(1_000, Math.ceil((neededMs - sessionLiveMs) / Math.max(1, activeSpecs.length)))), runAbort?.signal);
+        }
+
+        await flushFallbackFinal();
+    } finally {
+        unloadFlushHook = null;
+        FluxDispatcher.unsubscribe("TRACK", onTrackEvent);
+        if (unsavedDeltaMs > 0) {
+            recordLiveGameDeltaSync(
+                unsavedDeltaMs,
+                startMs + sessionLiveMs - unsavedDeltaMs,
+                activeSpecs.map(spec => spec.id)
+            );
+        }
+        clearSpoofedRunningGames(false);
+        livePaused = false;
+    }
+
+    return alive(id) && sessionLiveMs >= neededMs;
+}
+
+/**
+ * Spreads neededHours across unique detectable Windows games using non-overlapping historical
+ * time slots and PE executable fingerprints, while broadcasting live RunningGameStore presence.
  */
 async function runSpreadGameTime(
     id: number,
@@ -1326,6 +1806,7 @@ async function runSpreadGameTime(
     const pool = await selectFreshGames(apps, gamesNeeded);
     if (!alive(id) || pool.length === 0) return false;
 
+    const userId = UserStore?.getCurrentUser?.()?.id ?? "";
     hoursCredited = startHours;
     hoursTarget = Math.round((startHours + effectiveNeededHours) * 10) / 10;
     gamesCredited = 0;
@@ -1346,13 +1827,18 @@ async function runSpreadGameTime(
             if (remainingMs < MIN_DURATION_MS && offset + idx >= minUniqueGames) break;
             const fairShareMs = remainingGames > 0 ? Math.ceil(remainingMs / remainingGames) : perGameMs;
             const durationMs = Math.min(MAX_SESSION_MS, Math.max(MIN_DURATION_MS, Math.min(perGameMs, Math.max(fairShareMs, MIN_DURATION_MS))));
-            batch.push({ game: specFor(slice[idx]), durationMs });
+            batch.push({
+                game: specFor(slice[idx]),
+                durationMs,
+                startedAt: nextSlotStart(durationMs)
+            });
             plannedMs += durationMs;
         }
 
         if (batch.length === 0) break;
 
-        showGame(buildGame(batch[0].game, Date.now()));
+        const leadFp = userId !== "" ? await generateExecutableFingerprint(userId, batch[0].game) : "";
+        showSingleBurstGame(buildSpoofedGame(batch[0].game, Date.now(), leadFp));
         notify();
 
         let batchMs = 0;
@@ -1378,7 +1864,7 @@ async function runSpreadGameTime(
         sentMs += batchMs;
         gamesCredited += batchGames;
         hoursCredited = Math.min(hoursTarget, startHours + sentMs / 3_600_000);
-        await recordBatchProgress({
+        await recordBurstProgress({
             addedHours: batchMs / 3_600_000,
             claimedIds: batch.map(entry => entry.game.id)
         });
@@ -1390,7 +1876,7 @@ async function runSpreadGameTime(
         }
     }
 
-    showGame(null);
+    showSingleBurstGame(null);
     return alive(id) && neededMs - sentMs < MIN_DURATION_MS;
 }
 
@@ -1403,12 +1889,14 @@ async function runSingleGameTime(
 ): Promise<boolean> {
     const chunkMs = Math.min(Math.max(1, chunkHours), MAX_CHUNK_HOURS) * 3_600_000;
     const neededMs = Math.round(neededHours * 3_600_000);
+    const userId = UserStore?.getCurrentUser?.()?.id ?? "";
     let sentMs = 0;
     let failures = 0;
 
     hoursCredited = startHours;
     hoursTarget = Math.round((startHours + neededHours) * 10) / 10;
-    showGame(buildGame(app, Date.now()));
+    const fp = userId !== "" ? await generateExecutableFingerprint(userId, app) : "";
+    showSingleBurstGame(buildSpoofedGame(app, Date.now(), fp));
     notify();
 
     while (alive(id) && neededMs - sentMs >= MIN_DURATION_MS) {
@@ -1447,7 +1935,7 @@ async function runSingleGameTime(
         failures = 0;
         sentMs += batchCredited;
         hoursCredited = Math.min(hoursTarget, startHours + sentMs / 3_600_000);
-        await recordBatchProgress({
+        await recordBurstProgress({
             addedHours: batchCredited / 3_600_000,
             claimedIds: [app.id],
             singleGameId: app.id
@@ -1460,7 +1948,7 @@ async function runSingleGameTime(
         }
     }
 
-    showGame(null);
+    showSingleBurstGame(null);
     return alive(id) && neededMs - sentMs < MIN_DURATION_MS;
 }
 
@@ -1480,6 +1968,7 @@ async function runVariety(
     }
 
     const sessionMs = Math.min(MAX_SESSION_MS, Math.max(MIN_DURATION_MS, Math.floor(minutesPerGame * 60_000)));
+    const userId = UserStore?.getCurrentUser?.()?.id ?? "";
     let sentGames = 0;
     let failures = 0;
 
@@ -1492,7 +1981,8 @@ async function runVariety(
 
         const slice = unique.slice(offset, offset + BATCH_SIZE);
         const specs = slice.map(specFor);
-        showGame(buildGame(specs[0], Date.now()));
+        const leadFp = userId !== "" ? await generateExecutableFingerprint(userId, specs[0]) : "";
+        showSingleBurstGame(buildSpoofedGame(specs[0], Date.now(), leadFp));
         notify();
 
         const batch: PlaytimeSession[] = specs.map(spec => ({
@@ -1523,7 +2013,7 @@ async function runVariety(
         failures = 0;
         sentGames += sentCount;
         gamesCredited = startGames + sentGames;
-        await recordBatchProgress({
+        await recordBurstProgress({
             addedHours: sentMs / 3_600_000,
             claimedIds: specs.map(spec => spec.id)
         });
@@ -1535,7 +2025,7 @@ async function runVariety(
         }
     }
 
-    showGame(null);
+    showSingleBurstGame(null);
     return alive(id) && sentGames >= unique.length;
 }
 
@@ -1571,7 +2061,7 @@ function voiceProblem(channel: Channel | null, requireStreamPerm = true): string
         const isDm = typeof channel.isDM === "function" ? channel.isDM() : channel.type === 1;
         const isGroupDm = typeof channel.isGroupDM === "function" ? channel.isGroupDM() : channel.type === 3;
         const isGuild = !isDm && !isGroupDm;
-        if (isGuild && PermissionStore?.can && !PermissionStore.can(PermissionsBits.STREAM, channel)) {
+        if (isGuild && PermissionStore?.can && PermissionsBits?.STREAM != null && !PermissionStore.can(PermissionsBits.STREAM, channel)) {
             return "You lack permission to stream in this voice channel.";
         }
     }
@@ -1686,6 +2176,26 @@ export function endOwnedStream(): void {
     } finally {
         restoreStreamSettings();
     }
+}
+
+export function flushAndCleanupOnUnload(): void {
+    try {
+        unloadFlushHook?.();
+    } catch {
+        // Ignore unload flush errors.
+    }
+    clearSpoofedRunningGames(false);
+    endOwnedStream();
+}
+
+export function handleAccountSwitch(): void {
+    if (running) stop();
+    cachedProfileUserId = null;
+    cachedDirectoryUserId = null;
+    cachedRawBadges = [];
+    cachedFallbackDirectory = [];
+    cachedSyncedAt = null;
+    notify();
 }
 
 async function fetchRawSources(types: string[]): Promise<RawDesktopSource[]> {
@@ -1827,6 +2337,13 @@ async function runStream(
     let voiceLostSince: number | null = null;
     let restarts = 0;
 
+    unloadFlushHook = () => {
+        if (unsavedDeltaMs > 0) {
+            recordStreamDeltaSync(unsavedDeltaMs, startMs + sessionLiveMs - unsavedDeltaMs);
+            unsavedDeltaMs = 0;
+        }
+    };
+
     try {
         while (alive(id) && sessionLiveMs < neededMs) {
             const now = Date.now();
@@ -1934,6 +2451,7 @@ async function runStream(
             await wait(Math.min(STREAM_TICK_MS, Math.max(1_000, neededMs - sessionLiveMs)), runAbort?.signal);
         }
     } finally {
+        unloadFlushHook = null;
         if (unsavedDeltaMs > 0) {
             recordStreamDeltaSync(unsavedDeltaMs, startMs + sessionLiveMs - unsavedDeltaMs);
         }
@@ -1999,6 +2517,8 @@ function begin(nextMode: FarmerMode): number | null {
     running = true;
     mode = nextMode;
     activeGame = null;
+    concurrentGames = 0;
+    livePaused = false;
     hoursCredited = 0;
     hoursTarget = 0;
     gamesCredited = 0;
@@ -2022,9 +2542,10 @@ function end(id: number): void {
     if (id !== runId) return;
     running = false;
     mode = "IDLE";
+    livePaused = false;
     runAbort?.abort();
     runAbort = null;
-    showGame(null);
+    clearSpoofedRunningGames(false);
     endOwnedStream();
     streamViewers = null;
     streamPaused = false;
@@ -2038,6 +2559,47 @@ function markFinished(message: string): void {
         showToast({ text: message, variant: "success" });
     } catch (error) {
         logger.warn("Could not show completion toast", error);
+    }
+}
+
+export async function startLiveGameTime(
+    apps: readonly DetectableApp[],
+    hours = 20,
+    config: LiveGameTimeConfig = {}
+): Promise<void> {
+    if (config.specificApp == null && (!Array.isArray(apps) || apps.length === 0)) {
+        lastError = "Game catalog is empty. Reload the list and try again.";
+        notify();
+        return;
+    }
+
+    const safeHours = Number.isFinite(hours) ? Math.min(Math.max(0.1, hours), MAX_TARGET_HOURS) : 20;
+    const subtractExisting = config.subtractExisting !== false;
+
+    const progress = await syncAccountProgress(false);
+    const startHours = subtractExisting ? Math.min(safeHours, progress.time.current) : progress.time.current;
+    const neededHours = subtractExisting ? Math.max(0, safeHours - startHours) : safeHours;
+
+    if (neededHours * 3_600_000 < 30_000) {
+        markFinished(`Account is at ${progress.time.current.toLocaleString()} hours. Pick a higher milestone or switch Goal mode to "Add full amount on top".`);
+        notify();
+        return;
+    }
+
+    const id = begin("LIVE_TIME");
+    if (id == null) return;
+    try {
+        const completed = await runLiveGameTime(id, apps, startHours, neededHours, config);
+        if (completed) {
+            markFinished(
+                `Reached ${Math.round(hoursCredited).toLocaleString()} live Game Time hours (+${(Math.round(neededHours * 10) / 10).toLocaleString()}h). Discord syncs badges in 24 to 48 hours.`
+            );
+        }
+    } catch (error) {
+        lastError = describeError(error);
+        logger.error("Live Game Time run crashed", error);
+    } finally {
+        end(id);
     }
 }
 
@@ -2063,7 +2625,7 @@ export async function startSpreadGameTime(
     const neededHours = subtractExisting ? Math.max(0, safeHours - startHours) : safeHours;
 
     if (neededHours * 3_600_000 < MIN_DURATION_MS) {
-        markFinished(`Account is at ${progress.time.current.toLocaleString()} hours. Switch Goal mode to "Add full amount on top" to farm extra hours.`);
+        markFinished(`Account is at ${progress.time.current.toLocaleString()} hours. Switch Goal mode to "Add full amount on top" to queue extra hours.`);
         notify();
         return;
     }
@@ -2074,7 +2636,7 @@ export async function startSpreadGameTime(
         const completed = await runSpreadGameTime(id, apps, startHours, neededHours, safePerGame);
         if (completed) {
             markFinished(
-                `Reached ${Math.round(hoursCredited).toLocaleString()} hours (+${Math.round(neededHours).toLocaleString()}h across ${gamesCredited.toLocaleString()} games). Discord syncs badges in 24 to 48 hours.`
+                `Queued +${Math.round(neededHours).toLocaleString()} hours across ${gamesCredited.toLocaleString()} games (${Math.round(hoursCredited).toLocaleString()}h target). Use Live idle to accrue real-time hours while waiting 24 to 48 hours for sync.`
             );
         }
     } catch (error) {
@@ -2088,7 +2650,7 @@ export async function startSpreadGameTime(
 export async function startSingleGameTime(
     app: DetectableApp,
     hours = DEFAULT_SINGLE_GAME_HOURS,
-    chunkHours = MAX_CHUNK_HOURS,
+    chunkHours = DEFAULT_HOURS_PER_GAME,
     subtractExisting = false
 ): Promise<void> {
     if (app == null || typeof app.id !== "string" || typeof app.name !== "string") {
@@ -2098,7 +2660,7 @@ export async function startSingleGameTime(
     }
 
     const safeHours = Number.isFinite(hours) ? Math.min(Math.max(0.1, hours), MAX_TARGET_HOURS) : DEFAULT_SINGLE_GAME_HOURS;
-    const safeChunk = Number.isFinite(chunkHours) ? Math.min(Math.max(1, Math.floor(chunkHours)), MAX_CHUNK_HOURS) : MAX_CHUNK_HOURS;
+    const safeChunk = Number.isFinite(chunkHours) ? Math.min(Math.max(1, Math.floor(chunkHours)), MAX_CHUNK_HOURS) : DEFAULT_HOURS_PER_GAME;
 
     const progress = await syncAccountProgress(false);
     const startHours = subtractExisting ? Math.min(safeHours, progress.time.current) : progress.time.current;
@@ -2115,7 +2677,7 @@ export async function startSingleGameTime(
     try {
         const completed = await runSingleGameTime(id, specFor(app), startHours, neededHours, safeChunk);
         if (completed) {
-            markFinished(`Sent ${Math.round(neededHours).toLocaleString()} hours on ${app.name} (${Math.round(hoursCredited).toLocaleString()}h total). Discord syncs badges in 24 to 48 hours.`);
+            markFinished(`Queued +${Math.round(neededHours).toLocaleString()} hours on ${app.name} (${Math.round(hoursCredited).toLocaleString()}h target). Discord syncs badges in 24 to 48 hours.`);
         }
     } catch (error) {
         lastError = describeError(error);
@@ -2249,7 +2811,7 @@ export async function maxAll(apps: readonly DetectableApp[], config: StreamFarmC
                 Math.max(1, missingGames)
             );
             if (!ok || !alive(id)) return;
-            stepOneSummary = `+${Math.round(missingHours).toLocaleString()}h across ${gamesCredited} games`;
+            stepOneSummary = `Queued +${Math.round(missingHours).toLocaleString()}h across ${gamesCredited} games`;
         } else if (missingGames > 0) {
             const pool = await selectFreshGames(apps, missingGames);
             if (!alive(id) || pool.length === 0) return;
@@ -2258,25 +2820,45 @@ export async function maxAll(apps: readonly DetectableApp[], config: StreamFarmC
             stepOneSummary = `+${pool.length} games for Universalist`;
         }
 
+        const canStreamNow = missingStreamHours * 3_600_000 >= 30_000
+            && voiceProblem(currentVoiceChannel(), true) == null
+            && getNoTrackStreamState() === "ok";
+
+        if (canStreamNow) {
+            try {
+                showToast({ text: `${stepOneSummary}. Starting Go Live (${Math.ceil(missingStreamHours).toLocaleString()}h remaining).`, variant: "success" });
+            } catch {
+                // Toast failures are non-fatal.
+            }
+            const reached = await runStream(id, progress.stream.current, missingStreamHours, config);
+            if (reached) {
+                markFinished(`Completed ${stepOneSummary} and reached ${Math.round(streamHours).toLocaleString()} stream hours.`);
+            }
+            return;
+        }
+
+        if (missingHours * 3_600_000 >= 30_000 && getNoTrackStreamState() === "ok") {
+            try {
+                showToast({ text: `${stepOneSummary}. Starting Live Game Time idle.`, variant: "success" });
+            } catch {
+                // Toast failures are non-fatal.
+            }
+            const reachedLive = await runLiveGameTime(id, apps, progress.time.current, missingHours, {
+                concurrentGames: 1,
+                subtractExisting: true
+            });
+            if (reachedLive) {
+                markFinished(`Completed ${stepOneSummary} and reached ${Math.round(hoursCredited).toLocaleString()} live Game Time hours.`);
+            }
+            return;
+        }
+
         if (missingStreamHours * 3_600_000 < 30_000) {
             markFinished(`Completed ${stepOneSummary}. Phenomenon is already reached.`);
             return;
         }
 
-        if (voiceProblem(currentVoiceChannel(), true) != null || getNoTrackStreamState() !== "ok") {
-            markFinished(`Completed ${stepOneSummary}. Join a voice channel and run Streaming for the remaining ${Math.ceil(missingStreamHours).toLocaleString()}h.`);
-            return;
-        }
-
-        try {
-            showToast({ text: `${stepOneSummary}. Starting Go Live (${Math.ceil(missingStreamHours).toLocaleString()}h remaining).`, variant: "success" });
-        } catch {
-            // Toast failures are non-fatal.
-        }
-        const reached = await runStream(id, progress.stream.current, missingStreamHours, config);
-        if (reached) {
-            markFinished(`Completed ${stepOneSummary} and reached ${Math.round(streamHours).toLocaleString()} stream hours.`);
-        }
+        markFinished(`Completed ${stepOneSummary}. Join a voice channel and run Streaming for the remaining ${Math.ceil(missingStreamHours).toLocaleString()}h.`);
     } catch (error) {
         lastError = describeError(error);
         logger.error("All three run crashed", error);

@@ -129,16 +129,18 @@ export function nextTierFor(value: number, tiers: readonly BadgeTier[]): BadgeTi
 
 function parseLocaleNumber(raw: string | undefined, minExpectedTierAt = 0): number | null {
     if (typeof raw !== "string") return null;
-    const trimmed = raw.trim();
-    if (trimmed === "") return null;
+    const compact = raw.trim().replace(/[\s\u00a0']/g, "");
+    if (compact === "") return null;
 
-    let normalized = trimmed;
-    if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(trimmed)) {
-        normalized = trimmed.replace(/,/g, "");
-    } else if (/^\d{1,3}(?:\.\d{3})+$/.test(trimmed) && minExpectedTierAt >= 1_000) {
-        normalized = trimmed.replace(/\./g, "");
+    let normalized = compact;
+    if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(compact)) {
+        normalized = compact.replace(/,/g, "");
+    } else if (/^\d{1,3}(?:\.\d{3})+$/.test(compact) && minExpectedTierAt >= 1_000) {
+        normalized = compact.replace(/\./g, "");
+    } else if (/^\d+,\d+$/.test(compact) && !/^\d{1,3},\d{3}$/.test(compact)) {
+        normalized = compact.replace(",", ".");
     } else {
-        normalized = trimmed.replace(/,/g, "");
+        normalized = compact.replace(/,/g, "");
     }
 
     const num = Number(normalized);
@@ -248,24 +250,26 @@ function extractProgressFromLabel(label: string, track: BadgeTrack, expectedFloo
     const trimmed = label.trim();
     if (trimmed === "") return null;
 
+    const numPat = "(\\d(?:[\\d,.\\s\\u00a0']*\\d)?)";
+
     if (track === "variety") {
-        const gamesHit = trimmed.match(/(\d[\d,.]*)\+?\s*(?:unique\s+|different\s+)?(?:detectable\s+)?(?:pc\s+)?games?/i)
-            ?? trimmed.match(/^(\d[\d,.]*)\b/);
+        const gamesHit = trimmed.match(new RegExp(`${numPat}\\+?\\s*(?:unique\\s+|different\\s+)?(?:detectable\\s+)?(?:pc\\s+)?games?`, "i"))
+            ?? trimmed.match(new RegExp(`^${numPat}\\b`));
         return gamesHit != null ? parseLocaleNumber(gamesHit[1], expectedFloor) : null;
     }
 
-    const hoursHit = trimmed.match(/(\d[\d,.]*)\+?\s*(?:hours?|hrs?)/i);
+    const hoursHit = trimmed.match(new RegExp(`${numPat}\\+?\\s*(?:hours?|hrs?)`, "i"));
     if (hoursHit != null) {
         return parseLocaleNumber(hoursHit[1], expectedFloor);
     }
 
-    const minsHit = trimmed.match(/(\d[\d,.]*)\+?\s*(?:minutes?|mins?)/i);
+    const minsHit = trimmed.match(new RegExp(`${numPat}\\+?\\s*(?:minutes?|mins?)`, "i"));
     if (minsHit != null) {
         const mins = parseLocaleNumber(minsHit[1], 0);
         return mins != null ? Math.round((mins / 60) * 100) / 100 : null;
     }
 
-    const leading = trimmed.match(/^(\d[\d,.]*)\b/);
+    const leading = trimmed.match(new RegExp(`^${numPat}\\b`));
     if (leading != null) {
         return parseLocaleNumber(leading[1], expectedFloor);
     }
@@ -434,10 +438,11 @@ function matchSingleProfileBadge(raw: Record<string, unknown>): {
     }
 
     const textSample = `${infoLabel} ${description}`.trim();
+    const numPat = "(\\d(?:[\\d,.\\s\\u00a0']*\\d)?)";
 
     // Matches both "5 hours streamed" and "Stream to other users for 5 hours".
-    const streamMatch = textSample.match(/(\d[\d,.]*)\+?\s*(?:hours?|hrs?)\s+(?:of\s+)?stream(?:ed|ing)/i)
-        ?? textSample.match(/stream(?:ed|ing)?(?:\s+to\s+other\s+users)?\s+(?:for\s+)?(\d[\d,.]*)\+?\s*(?:hours?|hrs?)/i);
+    const streamMatch = textSample.match(new RegExp(`${numPat}\\+?\\s*(?:hours?|hrs?)\\s+(?:of\\s+)?stream(?:ed|ing)`, "i"))
+        ?? textSample.match(new RegExp(`stream(?:ed|ing)?(?:\\s+to\\s+other\\s+users)?\\s+(?:for\\s+)?${numPat}\\+?\\s*(?:hours?|hrs?)`, "i"));
     if (streamMatch != null) {
         const hours = parseLocaleNumber(streamMatch[1], 0);
         if (hours != null && hours > 0) {
@@ -447,8 +452,8 @@ function matchSingleProfileBadge(raw: Record<string, unknown>): {
     }
 
     // Matches both "10,065 hours of games played" and "Play 500 hours of detectable PC games".
-    const timeMatch = textSample.match(/(\d[\d,.]*)\+?\s*(?:hours?|hrs?)\s+of\s+(?:detectable\s+)?(?:pc\s+)?games?(?:\s+played)?/i)
-        ?? textSample.match(/play(?:ed)?\s+(\d[\d,.]*)\+?\s*(?:hours?|hrs?)\s+of\s+(?:detectable\s+)?(?:pc\s+)?games?/i);
+    const timeMatch = textSample.match(new RegExp(`${numPat}\\+?\\s*(?:hours?|hrs?)\\s+of\\s+(?:detectable\\s+)?(?:pc\\s+)?games?(?:\\s+played)?`, "i"))
+        ?? textSample.match(new RegExp(`play(?:ed)?\\s+${numPat}\\+?\\s*(?:hours?|hrs?)\\s+of\\s+(?:detectable\\s+)?(?:pc\\s+)?games?`, "i"));
     if (timeMatch != null) {
         const hours = parseLocaleNumber(timeMatch[1], 0);
         if (hours != null && hours > 0) {
@@ -458,8 +463,8 @@ function matchSingleProfileBadge(raw: Record<string, unknown>): {
     }
 
     // Matches both "640 games played" and "Play 100+ detectable PC games".
-    const varietyMatch = textSample.match(/(\d[\d,.]*)\+?\s*(?:unique\s+|different\s+)?(?:detectable\s+)?(?:pc\s+)?games?\s+played/i)
-        ?? textSample.match(/play(?:ed)?\s+(\d[\d,.]*)\+?\s*(?:unique\s+|different\s+)?(?:detectable\s+)?(?:pc\s+)?games?/i);
+    const varietyMatch = textSample.match(new RegExp(`${numPat}\\+?\\s*(?:unique\\s+|different\\s+)?(?:detectable\\s+)?(?:pc\\s+)?games?\\s+played`, "i"))
+        ?? textSample.match(new RegExp(`play(?:ed)?\\s+${numPat}\\+?\\s*(?:unique\\s+|different\\s+)?(?:detectable\\s+)?(?:pc\\s+)?games?`, "i"));
     if (varietyMatch != null && !/hours?|hrs?/i.test(varietyMatch[0])) {
         const games = parseLocaleNumber(varietyMatch[1], 0);
         if (games != null && games > 0) {
