@@ -753,11 +753,14 @@ function liveView(status: FarmerStatus): LiveView {
         : null;
 
     const liveExtraCount = Math.max(0, status.concurrentGames - 1);
+    const liveBeatsSuffix = status.liveHeartbeats > 0
+        ? ` · ${status.liveHeartbeats} ${status.liveHeartbeats === 1 ? "heartbeat" : "heartbeats"}`
+        : "";
     const liveGameLabel = game == null
         ? "Starting game presence"
         : liveExtraCount > 0
-            ? `Playing ${game} + ${liveExtraCount} more`
-            : `Playing ${game}`;
+            ? `Playing ${game} + ${liveExtraCount} more${liveBeatsSuffix}`
+            : `Playing ${game}${liveBeatsSuffix}`;
     const liveRate = Math.max(1, status.concurrentGames);
     const liveRemainingSec = Math.max(0, ((status.hoursTarget - status.hoursCredited) * 3_600) / liveRate);
     const liveRightNote = !status.livePaused && liveRemainingSec > 0
@@ -1299,10 +1302,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
     const allMissingHours = Math.max(0, Farmer.ETERNAL_HOURS - progress.time.current);
     const allMissingGames = Math.max(0, Farmer.UNIVERSALIST_GAMES - progress.variety.current);
     const allMissingStream = Math.max(0, Farmer.ETERNAL_HOURS - progress.stream.current);
-    const allStepOneGames = allMissingHours > 0
-        ? Math.min(apps?.length ?? Infinity, Math.max(Math.ceil(allMissingHours / Farmer.DEFAULT_HOURS_PER_GAME), allMissingGames))
-        : allMissingGames;
-    const allBatches = allStepOneGames > 0 ? Math.ceil(allStepOneGames / Farmer.BATCH_SIZE) : 0;
+    const allBatches = allMissingGames > 0 ? Math.ceil(allMissingGames / Farmer.BATCH_SIZE) : 0;
 
     function copyAltScript() {
         copyToClipboard(Farmer.ALT_WATCH_SNIPPET)
@@ -1554,6 +1554,9 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                         </>
                     ) : timeStrategy === "spread" ? (
                         <>
+                            <div className={cl("callout", "callout-warn")}>
+                                Discord patched instant /science Game Time in Nov 2026, so this mode usually only adds Game Variety now. Use Live idle for real Game Time hours.
+                            </div>
                             <ModePills
                                 options={[
                                     { id: "delta", label: `Reach target (subtracts ${formatCount(progress.time.current)}h)` },
@@ -1592,6 +1595,9 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                         </>
                     ) : (
                         <>
+                            <div className={cl("callout", "callout-warn")}>
+                                Discord patched instant /science Game Time in Nov 2026. Use Live idle (with a pinned game) for real hours.
+                            </div>
                             <GamePicker apps={apps} error={catalogueError} selected={selected} onSelect={setSelected} disabled={busy} />
                             {selected != null && todaySingleSent > 0 && (
                                 <div className={cl("callout", "callout-warn")}>
@@ -1907,20 +1913,20 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                 >
                     <ol className={cl("flow")}>
                         <li className={cl("flow-step")}>
-                            <span className={cl("flow-name")}>Variety + Fast Burst</span>
+                            <span className={cl("flow-name")}>Game Variety</span>
                             <span className={cl("flow-note")}>
-                                {allMissingHours <= 0 && allMissingGames <= 0
-                                    ? "Eternal (5,000h) and Universalist (100 games) are already reached; step skipped"
-                                    : `Claims ${allStepOneGames.toLocaleString()} unused Windows games and queues +${Math.ceil(allMissingHours).toLocaleString()}h across non-overlapping sessions`}
+                                {allMissingGames <= 0
+                                    ? "Universalist (100 games) is already reached; step skipped"
+                                    : `Claims ${allMissingGames.toLocaleString()} unused Windows games to unlock Universalist`}
                             </span>
                         </li>
                         <li className={cl("flow-step")}>
                             <span className={cl("flow-name")}>Live Session</span>
                             <span className={cl("flow-note")}>
                                 {voice.problem == null && noTrackState === "ok" && allMissingStream > 0
-                                    ? `Goes live in ${voice.channelName} for the remaining ${Math.ceil(allMissingStream).toLocaleString()} stream hours`
+                                    ? `Goes live in ${voice.channelName}${allMissingHours > 0 ? " while idling a game at the same time" : ""} (${Math.ceil(allMissingStream).toLocaleString()}h left)`
                                     : allMissingHours > 0 && noTrackState === "ok"
-                                        ? `Starts Live Game Time idle (${Math.ceil(allMissingHours).toLocaleString()}h remaining) until you join a voice channel for Streaming`
+                                        ? `Starts Live Game Time (${Math.ceil(allMissingHours).toLocaleString()}h remaining) until you join a voice channel for Streaming`
                                         : allMissingStream <= 0
                                             ? "Phenomenon (5,000h) is already reached"
                                             : `Join a voice channel (with NoTrack badge tracking on) for the remaining ${Math.ceil(allMissingStream).toLocaleString()} stream hours`}

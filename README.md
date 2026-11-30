@@ -67,11 +67,10 @@ Check these settings before starting a run:
 
 ### Game Time modes
 
-Discord cross-checks Game Time against active `Playing` presence, Activity Privacy settings, and per-day game caps (~24 hours per title per day). BadgeFarmer provides three options in the **Game Time** tab:
+Discord patched instant back-dated `/science` Game Time in November 2026. Game Variety still works in seconds, while Game Time now requires live `Playing` presence and real-time 5-minute `running_game_heartbeat` sessions:
 
-- **Live idle (Verified, default)**: injects virtual Windows game entries into `RunningGameStore` via `RUNNING_GAMES_CHANGE` (preserving any real game you open), guards against OS process-scanner overwrites, rotates fresh catalog titles every 12 hours (or pins one game you choose), supports 1 to 5 concurrent games, and emits real-time fallback heartbeats on web, Linux, Vesktop, and Equibop where Discord's C++ process observer does not run.
-- **Fast burst (Spread)**: distributes non-overlapping 2-hour `/science` sessions across unused `win32` games with deterministic 146-byte PE `executable_fingerprint` digests and matched timestamps, tracking unconfirmed hours in the `+queued` badge until Discord syncs.
-- **Single game**: queues non-overlapping `/science` sessions on one chosen game and tracks hours queued on that title today (UTC).
+- **Live idle (default)**: broadcasts live `Playing` presence through both `LOCAL_ACTIVITY_UPDATE` (Gateway Opcode 3) and `RUNNING_GAMES_CHANGE` across Windows, Linux, macOS, Vesktop, Equibop, and web, rotates fresh catalog titles every 12 hours (or pins one game), supports 1 to 5 concurrent games, and sends real-time 5-minute heartbeats with Windows desktop headers whenever native Windows heartbeats are absent.
+- **Fast spread / Single game**: kept for testing or if Discord changes `/science` handling again; currently these mostly count toward Game Variety.
 
 ### Streaming
 

@@ -265,6 +265,7 @@ export interface FarmerStatus {
     activeGame: SpoofedGame | null;
     concurrentGames: number;
     livePaused: boolean;
+    liveHeartbeats: number;
     hoursCredited: number;
     hoursTarget: number;
     gamesCredited: number;
@@ -305,7 +306,8 @@ const MAX_FAILED_BATCHES = 5;
 const LIVE_TICK_MS = 8_000;
 const LIVE_SAVE_INTERVAL_MS = 24_000;
 const LIVE_ROTATE_MS = 12 * 60 * 60 * 1_000;
-const LIVE_FALLBACK_HEARTBEAT_MS = 15 * 60 * 1_000;
+const LIVE_FALLBACK_HEARTBEAT_MS = 5 * 60 * 1_000;
+const LOCAL_ACTIVITY_PREFIX = "BadgeFarmer_";
 
 const STREAM_CHECKPOINT_MS = 2 * 60 * 60 * 1_000;
 const STREAM_REJOIN_GAP_MS = 2_500;
@@ -356,6 +358,7 @@ let mode: FarmerMode = "IDLE";
 let activeGame: SpoofedGame | null = null;
 let concurrentGames = 0;
 let livePaused = false;
+let liveHeartbeats = 0;
 let hoursCredited = 0;
 let hoursTarget = 0;
 let gamesCredited = 0;
@@ -378,6 +381,7 @@ let showSpoofedPresence = true;
 let savedStreamSettings: SavedStreamSettings | null = null;
 
 const spoofedPids = new Set<number>();
+const activeLocalSockets = new Set<string>();
 let currentSpoofedGames: SpoofedGame[] = [];
 let dispatchingSpoofedGames = false;
 let watchingRunningGamesGuard = false;
@@ -484,6 +488,7 @@ export function getStatus(): FarmerStatus {
         activeGame,
         concurrentGames,
         livePaused,
+        liveHeartbeats,
         hoursCredited,
         hoursTarget,
         gamesCredited,
@@ -1435,6 +1440,61 @@ function onExternalRunningGamesChange(): void {
     });
 }
 
+function syncLocalGatewayActivities(games: readonly SpoofedGame[]): void {
+    const nextSockets = new Set<string>();
+
+    for (let index = 0; index < games.length; index++) {
+        const game = games[index];
+        const socketId = `${LOCAL_ACTIVITY_PREFIX}${index}`;
+        nextSockets.add(socketId);
+        activeLocalSockets.add(socketId);
+        try {
+            FluxDispatcher.dispatch({
+                type: "LOCAL_ACTIVITY_UPDATE",
+                socketId,
+                activity: {
+                    application_id: game.id,
+                    name: game.name,
+                    type: 0,
+                    timestamps: { start: game.start }
+                }
+            });
+        } catch (error) {
+            logger.warn("Could not dispatch LOCAL_ACTIVITY_UPDATE", error);
+        }
+    }
+
+    for (const socketId of [...activeLocalSockets]) {
+        if (nextSockets.has(socketId)) continue;
+        activeLocalSockets.delete(socketId);
+        try {
+            FluxDispatcher.dispatch({
+                type: "LOCAL_ACTIVITY_UPDATE",
+                socketId,
+                activity: null
+            });
+        } catch {
+            // Ignore cleanup errors.
+        }
+    }
+}
+
+function clearLocalGatewayActivities(): void {
+    if (activeLocalSockets.size === 0) return;
+    for (const socketId of [...activeLocalSockets]) {
+        activeLocalSockets.delete(socketId);
+        try {
+            FluxDispatcher.dispatch({
+                type: "LOCAL_ACTIVITY_UPDATE",
+                socketId,
+                activity: null
+            });
+        } catch {
+            // Ignore cleanup errors.
+        }
+    }
+}
+
 function syncSpoofedRunningGames(nextGames: SpoofedGame[], forceShow = false): void {
     for (const item of nextGames) fingerprintFor(item.id);
     activeGame = nextGames[0] ?? null;
@@ -1481,11 +1541,15 @@ function syncSpoofedRunningGames(nextGames: SpoofedGame[], forceShow = false): v
         dispatchingSpoofedGames = false;
     }
 
+    // Also push LOCAL_ACTIVITY_UPDATE so Gateway PRESENCE_UPDATE fires on Linux, macOS, Vesktop, Equibop, and Web.
+    syncLocalGatewayActivities(nextGames);
+
     for (const old of removed) spoofedPids.delete(old.pid);
 }
 
 function clearSpoofedRunningGames(keepActiveLabel = false): void {
     detachRunningGamesGuard();
+    clearLocalGatewayActivities();
     if (!keepActiveLabel) {
         activeGame = null;
         concurrentGames = 0;
@@ -1614,14 +1678,16 @@ async function runLiveGameTime(
     livePaused = false;
     notify();
 
-    let sawNativeHeartbeat = false;
+    let lastNativeHeartbeatAt = 0;
     let activeSpecs: GameSpec[] = [];
     const onTrackEvent = (payload: unknown) => {
         const rec = payload as { event?: unknown; properties?: { game_id?: unknown; }; } | null;
         if (rec?.event !== "running_game_heartbeat") return;
         const gid = rec.properties?.game_id;
         if (typeof gid === "string" && activeSpecs.some(spec => spec.id === gid)) {
-            sawNativeHeartbeat = true;
+            lastNativeHeartbeatAt = Date.now();
+            liveHeartbeats++;
+            notify();
         }
     };
     FluxDispatcher.subscribe("TRACK", onTrackEvent);
@@ -1657,8 +1723,10 @@ async function runLiveGameTime(
         syncSpoofedRunningGames(built, true);
     };
 
+    const hasRecentNativeBeat = (now: number) => IS_WINDOWS && lastNativeHeartbeatAt > 0 && now - lastNativeHeartbeatAt < LIVE_FALLBACK_HEARTBEAT_MS + 60_000;
+
     const flushFallbackFinal = async () => {
-        if (sawNativeHeartbeat || fallbackBucketMs < MIN_DURATION_MS || activeSpecs.length === 0) return;
+        if (hasRecentNativeBeat(Date.now()) || fallbackBucketMs < MIN_DURATION_MS || activeSpecs.length === 0) return;
         const elapsed = fallbackBucketMs;
         fallbackBucketMs = 0;
         for (let idx = 0; idx < activeSpecs.length; idx++) {
@@ -1670,6 +1738,7 @@ async function runLiveGameTime(
                     });
                 }
                 await creditLiveGameHeartbeat(activeSpecs[idx], sessionIds[idx], elapsed, { final: true });
+                liveHeartbeats++;
             } catch {
                 // Best-effort final heartbeat on stop or rotation.
             }
@@ -1760,15 +1829,16 @@ async function runLiveGameTime(
                 lastSaveAt = now;
             }
 
-            // On web, Vesktop, or Linux builds where Discord's C++ process observer does not emit
-            // native TRACK heartbeats, emit real-time heartbeats synchronized with the live session.
-            if (!sawNativeHeartbeat && !sentFallbackInitial && now - mountedAt >= 15_000 && activeSpecs.length > 0) {
+            // Send genuine 5-minute real-time heartbeats (with Windows desktop headers) whenever
+            // native Windows TRACK heartbeats are absent (Linux, macOS, Vesktop, Equibop, or web).
+            if (!hasRecentNativeBeat(now) && !sentFallbackInitial && now - mountedAt >= 15_000 && activeSpecs.length > 0) {
                 for (let idx = 0; idx < activeSpecs.length && alive(id); idx++) {
                     try {
                         await creditLiveGameHeartbeat(activeSpecs[idx], sessionIds[idx], 0, {
                             initial: true,
                             sendLaunch: true
                         });
+                        liveHeartbeats++;
                     } catch (error) {
                         logger.warn("Live initial heartbeat fallback failed", error);
                     }
@@ -1776,7 +1846,7 @@ async function runLiveGameTime(
                 sentFallbackInitial = true;
             }
 
-            if (!sawNativeHeartbeat && now - lastFallbackBeatAt >= LIVE_FALLBACK_HEARTBEAT_MS && fallbackBucketMs >= MIN_DURATION_MS) {
+            if (!hasRecentNativeBeat(now) && now - lastFallbackBeatAt >= LIVE_FALLBACK_HEARTBEAT_MS && fallbackBucketMs >= MIN_DURATION_MS) {
                 const beatMs = fallbackBucketMs;
                 fallbackBucketMs = 0;
                 lastFallbackBeatAt = now;
@@ -1786,6 +1856,7 @@ async function runLiveGameTime(
                             initial: false,
                             final: false
                         });
+                        liveHeartbeats++;
                     } catch (error) {
                         logger.warn("Live heartbeat fallback tick failed", error);
                     }
@@ -2669,6 +2740,7 @@ function begin(nextMode: FarmerMode): number | null {
     activeGame = null;
     concurrentGames = 0;
     livePaused = false;
+    liveHeartbeats = 0;
     hoursCredited = 0;
     hoursTarget = 0;
     gamesCredited = 0;
@@ -2949,20 +3021,9 @@ export async function maxAll(apps: readonly DetectableApp[], config: StreamFarmC
     const id = begin("MAX_ALL");
     if (id == null) return;
     try {
-        let stepOneSummary = "Eternal + Universalist already reached";
+        let stepOneSummary = "Universalist already reached";
 
-        if (missingHours * 3_600_000 >= MIN_DURATION_MS) {
-            const ok = await runSpreadGameTime(
-                id,
-                apps,
-                progress.time.current,
-                missingHours,
-                DEFAULT_HOURS_PER_GAME,
-                Math.max(1, missingGames)
-            );
-            if (!ok || !alive(id)) return;
-            stepOneSummary = `Queued +${Math.round(missingHours).toLocaleString()}h across ${gamesCredited} games`;
-        } else if (missingGames > 0) {
+        if (missingGames > 0) {
             const pool = await selectFreshGames(apps, missingGames);
             if (!alive(id) || pool.length === 0) return;
             const ok = await runVariety(id, pool, progress.variety.current, DEFAULT_VARIETY_MINUTES);
@@ -2976,7 +3037,7 @@ export async function maxAll(apps: readonly DetectableApp[], config: StreamFarmC
 
         if (canStreamNow) {
             try {
-                showToast({ text: `${stepOneSummary}. Starting Go Live (${Math.ceil(missingStreamHours).toLocaleString()}h remaining).`, variant: "success" });
+                showToast({ text: `${stepOneSummary}. Starting Go Live${missingHours > 0 ? " + Live Game Time" : ""}.`, variant: "success" });
             } catch {
                 // Toast failures are non-fatal.
             }

@@ -50,7 +50,7 @@ https://github.com/aboveproof/BadgeFarmer
     const MAX_FAILED_BATCHES = 5;
     const LIVE_TICK_MS = 8_000;
     const LIVE_ROTATE_MS = 12 * 60 * 60 * 1_000;
-    const LIVE_FALLBACK_HEARTBEAT_MS = 15 * 60 * 1_000;
+    const LIVE_FALLBACK_HEARTBEAT_MS = 5 * 60 * 1_000;
     const STREAM_TICK_MS = 8_000;
     const VIEWER_TICK_MS = 4_000;
     const STREAM_CHECKPOINT_MS = 2 * 60 * 60 * 1_000;
@@ -334,6 +334,16 @@ https://github.com/aboveproof/BadgeFarmer
         try {
             dispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", added, removed, games: [...real, ...entries] });
             dispatcher.dispatch({ type: "RUNNING_GAME_SET_DEBUG_GAME", game: entries[0] ?? null });
+            entries.forEach((g, idx) => {
+                dispatcher.dispatch({
+                    type: "LOCAL_ACTIVITY_UPDATE",
+                    socketId: `BadgeFarmer_${idx}`,
+                    activity: { application_id: g.id, name: g.name, type: 0, timestamps: { start: g.start } }
+                });
+            });
+            for (let idx = entries.length; idx < 5; idx++) {
+                dispatcher.dispatch({ type: "LOCAL_ACTIVITY_UPDATE", socketId: `BadgeFarmer_${idx}`, activity: null });
+            }
         } catch { /* ignore */ }
 
         removed.forEach(g => state.spoofedPids.delete(g.pid));
@@ -1616,13 +1626,11 @@ https://github.com/aboveproof/BadgeFarmer
 
             const signal = begin("MAX_ALL");
             try {
-                if (missingHours * 3_600_000 >= MIN_DURATION_MS) {
-                    const ok = await runSpreadGameTime(apps, summary.time.current, summary.variety.current, missingHours, 2, signal, Math.max(1, missingGames));
-                    if (ok && !signal.aborted) {
-                        await runLiveGameTime(apps, summary.time.current, missingHours, null, 1, signal);
-                    }
-                } else {
+                if (missingGames > 0) {
                     await runVariety(selectFreshGames(apps, missingGames), summary.variety.current, summary.time.current, 5, signal);
+                }
+                if (!signal.aborted && missingHours * 3_600_000 >= 30_000) {
+                    await runLiveGameTime(apps, summary.time.current, missingHours, null, 1, signal);
                 }
             } finally {
                 finish();
