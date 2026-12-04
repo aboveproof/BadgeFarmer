@@ -72,6 +72,11 @@ const fingerprints = new Map<string, string>();
 const syntheticFingerprints = new Map<string, string>();
 let fallbackFingerprint = "";
 
+let cachedConsentStore: { hasConsented?(type: string): boolean; } | null = null;
+let cachedAnalyticsStore: { submitEventsImmediately?: (...args: unknown[]) => unknown; } | null = null;
+let cachedPresenceStore: { getStatus?(userId: string): unknown; } | null = null;
+let cachedSuperPropsMod: { getSuperProperties?(): Record<string, unknown>; } | null = null;
+
 export function apiOrigin(): string {
     try {
         const { origin, hostname } = window.location;
@@ -109,9 +114,13 @@ export function invalidateAnalyticsToken(): void {
 
 export function isPersonalizationEnabled(): boolean | null {
     try {
-        const store = findAll(filters.byStoreName("ConsentStore"))[0] as { hasConsented?(type: string): boolean; } | undefined;
-        if (typeof store?.hasConsented !== "function") return null;
-        return Boolean(store.hasConsented("personalization"));
+        if (cachedConsentStore == null) {
+            cachedConsentStore = (findAll(filters.byStoreName("ConsentStore"))[0] as
+                | { hasConsented?(type: string): boolean; }
+                | undefined) ?? null;
+        }
+        if (typeof cachedConsentStore?.hasConsented !== "function") return null;
+        return Boolean(cachedConsentStore.hasConsented("personalization"));
     } catch {
         return null;
     }
@@ -120,10 +129,12 @@ export function isPersonalizationEnabled(): boolean | null {
 /** True only when NoTrack's full AnalyticsTrackingStore stub is active (not the isBadgeEvent filter). */
 export function isAnalyticsStubbed(): boolean {
     try {
-        const store = findAll(filters.byStoreName("AnalyticsTrackingStore"))[0] as
-            | { submitEventsImmediately?: (...args: unknown[]) => unknown; }
-            | undefined;
-        const fn = store?.submitEventsImmediately;
+        if (cachedAnalyticsStore == null) {
+            cachedAnalyticsStore = (findAll(filters.byStoreName("AnalyticsTrackingStore"))[0] as
+                | { submitEventsImmediately?: (...args: unknown[]) => unknown; }
+                | undefined) ?? null;
+        }
+        const fn = cachedAnalyticsStore?.submitEventsImmediately;
         if (typeof fn !== "function") return false;
         const src = String(fn);
         if (src.includes("isBadgeEvent")) return false;
@@ -231,11 +242,13 @@ export async function generateExecutableFingerprint(userId: string, game: Credit
 
 function readVisibleUserStatus(): string {
     try {
-        const presenceStore = findAll(filters.byStoreName("PresenceStore"))[0] as
-            | { getStatus?(userId: string): unknown; }
-            | undefined;
+        if (cachedPresenceStore == null) {
+            cachedPresenceStore = (findAll(filters.byStoreName("PresenceStore"))[0] as
+                | { getStatus?(userId: string): unknown; }
+                | undefined) ?? null;
+        }
         const userId = UserStore?.getCurrentUser?.()?.id;
-        const status = userId != null ? presenceStore?.getStatus?.(userId) : null;
+        const status = userId != null ? cachedPresenceStore?.getStatus?.(userId) : null;
         if (status === "idle" || status === "dnd" || status === "online") return status;
     } catch {
         // Default to online when PresenceStore is unavailable.
@@ -246,10 +259,12 @@ function readVisibleUserStatus(): string {
 function buildTelemetry(): ClientTelemetry {
     let raw: Record<string, unknown> = {};
     try {
-        const superPropsMod = findAll(filters.byProps("getSuperProperties"))[0] as
-            | { getSuperProperties?(): Record<string, unknown>; }
-            | undefined;
-        raw = superPropsMod?.getSuperProperties?.() ?? {};
+        if (cachedSuperPropsMod == null) {
+            cachedSuperPropsMod = (findAll(filters.byProps("getSuperProperties"))[0] as
+                | { getSuperProperties?(): Record<string, unknown>; }
+                | undefined) ?? null;
+        }
+        raw = cachedSuperPropsMod?.getSuperProperties?.() ?? {};
     } catch (error) {
         logger.warn("Could not read client super properties", error);
     }
@@ -558,8 +573,8 @@ export async function creditPlaytimeBatch(sessions: readonly PlaytimeSession[]):
         const actualDuration = Math.max(MIN_DURATION_MS, end - start);
 
         events.push(
+            buildLaunch(session.game, fingerprint, telemetry, start),
             buildHeartbeat(session.game, 0, gameSession, true, false, telemetry, start),
-            buildLaunch(session.game, fingerprint, telemetry, end),
             buildHeartbeat(session.game, actualDuration, gameSession, false, true, telemetry, end)
         );
 

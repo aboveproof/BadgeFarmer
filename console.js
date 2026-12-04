@@ -10,20 +10,30 @@ https://github.com/aboveproof/BadgeFarmer
  * BadgeFarmer Console Edition (desktop and browser DevTools)
  *
  * Commands:
- *   BadgeFarmer.progress()                // Sync and display current tiers, hours, and remaining milestones
- *   BadgeFarmer.liveTime(20)              // Verified real-time RunningGameStore presence idler
- *   BadgeFarmer.liveTime(20, "Dota 2")    // Verified real-time idle pinned to one game
- *   BadgeFarmer.gameTime(5000, 2)         // Fast /science spread across unused Windows games (2h each)
- *   BadgeFarmer.gameTime("Dota 2", 24)    // Single game /science sessions (~24h/day cap per title)
- *   BadgeFarmer.variety(5, 100)           // Claim remaining unique Windows games up to 100
- *   BadgeFarmer.stream(20)                // Low-power Go Live farm up to target hours
- *   BadgeFarmer.watch()                   // Alt viewer auto-watch & unpause keepalive
- *   BadgeFarmer.maxAll()                  // Claim Variety + queue Fast Burst + transition to Live Time
+ *   BadgeFarmer.progress()                           // Sync and display current tiers, hours, and remaining milestones
+ *   BadgeFarmer.liveTime(20)                         // Verified real-time RunningGameStore presence idler (1x wall-clock)
+ *   BadgeFarmer.liveTime(20, "Dota 2")               // Verified real-time idle pinned to one game
+ *   BadgeFarmer.liveTime(20, ["Dota 2", "Rust"])     // Verified real-time idle pinned to up to 5 custom games
+ *   BadgeFarmer.gameTime(5000, 2)                    // Fast /science spread across unused Windows games (patched for Game Time)
+ *   BadgeFarmer.gameTime("Dota 2", 24)               // Single game /science sessions (~24h/day cap per title)
+ *   BadgeFarmer.variety(5, 100)                      // Claim remaining unique Windows games up to 100 (~4s)
+ *   BadgeFarmer.stream(20)                           // Low-power Go Live farm up to target hours
+ *   BadgeFarmer.watch()                              // Alt viewer auto-watch & unpause keepalive
+ *   BadgeFarmer.maxAll()                             // Finish Variety, then start Live Game Time
  *   BadgeFarmer.setBaseline({ time: 500, variety: 25, stream: 12 })
  *   BadgeFarmer.resetProgress()
  *   BadgeFarmer.stop()
  */
 (() => {
+    try {
+        if (typeof window !== "undefined") {
+            window.BadgeFarmer?.stop?.();
+            if (typeof window.__bfUnload === "function") {
+                window.removeEventListener("beforeunload", window.__bfUnload);
+                window.__bfUnload = null;
+            }
+        }
+    } catch { /* ignore */ }
     function apiOrigin() {
         try {
             const { origin, hostname } = location;
@@ -237,63 +247,131 @@ https://github.com/aboveproof/BadgeFarmer
         });
     }
 
+    let cachedWpReq = null;
+    const storeCache = new Map();
+    let cachedDispatcher = null;
+
     function getWebpackExports() {
         const out = [];
         try {
-            const w = typeof window !== "undefined" ? window : globalThis;
-            if (!w?.webpackChunkdiscord_app?.push) return out;
-            w.webpackChunkdiscord_app.push([[Symbol()], {}, req => {
-                for (const mod of Object.values(req.c)) {
+            if (!cachedWpReq) {
+                const w = typeof window !== "undefined" ? window : globalThis;
+                if (!w?.webpackChunkdiscord_app?.push) return out;
+                w.webpackChunkdiscord_app.push([[Symbol()], {}, req => { cachedWpReq = req; }]);
+                w.webpackChunkdiscord_app.pop();
+            }
+            if (cachedWpReq?.c) {
+                for (const mod of Object.values(cachedWpReq.c)) {
                     if (mod?.exports) out.push(mod.exports);
                 }
-            }]);
+            }
         } catch { /* ignore */ }
         return out;
     }
 
+    function exportCandidates(exp) {
+        if (!exp || (typeof exp !== "object" && typeof exp !== "function")) return [];
+        const list = [exp];
+        try {
+            for (const val of Object.values(exp)) {
+                if (val && (typeof val === "object" || typeof val === "function")) list.push(val);
+            }
+        } catch { /* ignore throwing getters */ }
+        return list;
+    }
+
     function findStore(name) {
+        if (storeCache.has(name)) return storeCache.get(name);
         for (const exp of getWebpackExports()) {
-            for (const c of [exp, exp?.default, exp?.Z, exp?.ZP]) {
-                if (c?.getName?.() === name) return c;
+            for (const c of exportCandidates(exp)) {
+                try {
+                    if (typeof c?.getName === "function" && c.getName() === name) {
+                        storeCache.set(name, c);
+                        return c;
+                    }
+                } catch { /* ignore */ }
             }
         }
         return null;
     }
 
     function findDispatcher() {
+        if (cachedDispatcher) return cachedDispatcher;
         for (const exp of getWebpackExports()) {
-            for (const c of [exp, exp?.default, exp?.Z, exp?.ZP]) {
-                if (typeof c?.dispatch === "function" && typeof c?.subscribe === "function") return c;
+            for (const c of exportCandidates(exp)) {
+                try {
+                    if (typeof c?.dispatch === "function" && typeof c?.subscribe === "function" && typeof c?.unsubscribe === "function") {
+                        cachedDispatcher = c;
+                        return c;
+                    }
+                } catch { /* ignore */ }
             }
         }
         return null;
     }
 
-    function findFnByCode(snippet) {
+    function findFnByCode(snippet, predicate) {
         for (const exp of getWebpackExports()) {
-            if (typeof exp === "function" && String(exp).includes(snippet)) return exp;
-            if (exp && typeof exp === "object") {
-                for (const val of Object.values(exp)) {
-                    if (typeof val === "function" && String(val).includes(snippet)) return val;
-                }
+            for (const val of exportCandidates(exp)) {
+                try {
+                    if (typeof val === "function" && String(val).includes(snippet) && (!predicate || predicate(val))) {
+                        return val;
+                    }
+                } catch { /* ignore */ }
             }
         }
         return null;
     }
 
     function findToken() {
+        const authStore = findStore("AuthenticationStore");
+        try {
+            const tok = authStore?.getToken?.();
+            if (typeof tok === "string" && tok.length > 20) return tok;
+        } catch { /* ignore */ }
         for (const exp of getWebpackExports()) {
-            const token = exp?.getToken?.() ?? exp?.default?.getToken?.();
-            if (typeof token === "string" && token.length > 20) return token;
+            for (const c of exportCandidates(exp)) {
+                try {
+                    if (typeof c?.getToken === "function") {
+                        const token = c.getToken();
+                        if (typeof token === "string" && token.length > 20) return token;
+                    }
+                } catch { /* ignore */ }
+            }
         }
         throw new Error('Could not find your session token. Set it with: BadgeFarmer.token = "..."');
     }
 
-    function buildSpoofedEntry(game, startedAt, fingerprint) {
+    function readVisibleUserStatus() {
+        try {
+            const presenceStore = findStore("PresenceStore");
+            const uid = state.userId || findStore("UserStore")?.getCurrentUser?.()?.id;
+            const status = uid ? presenceStore?.getStatus?.(uid) : null;
+            if (status === "idle" || status === "dnd" || status === "online") return status;
+        } catch { /* ignore */ }
+        return "online";
+    }
+
+    function allocateUniquePid(reserved = new Set()) {
+        const used = new Set([...reserved, ...state.spoofedPids]);
+        try {
+            const live = findStore("RunningGameStore")?.getRunningGames?.() ?? [];
+            for (const g of live) {
+                if (typeof g?.pid === "number") used.add(g.pid);
+            }
+        } catch { /* ignore */ }
+        for (let i = 0; i < 64; i++) {
+            const pid = 12_000 + Math.floor(Math.random() * 48_000);
+            if (!used.has(pid)) return pid;
+        }
+        return 60_000 + Math.floor(Math.random() * 5_000);
+    }
+
+    function buildSpoofedEntry(game, startedAt, fingerprint, reserved) {
         const folder = game.name.replace(/[<>:"/\\|?*]/g, "").trim().toLowerCase() || "game";
         const rel = String(game.exeName || "game.exe").replace(/\\/g, "/");
         const baseExe = rel.replace(/^.*\//, "") || "game.exe";
-        const pid = 12_000 + Math.floor(Math.random() * 48_000);
+        const pid = allocateUniquePid(reserved);
         const exePath = `c:/program files/${folder}/${rel}`;
         const entry = {
             id: game.id,
@@ -318,19 +396,55 @@ https://github.com/aboveproof/BadgeFarmer
         return entry;
     }
 
+    let dispatchingSpoofed = false;
+    let watchingGuard = false;
+
+    function onExternalGamesChange() {
+        if (dispatchingSpoofed || !state.running || state.spoofedGames.length === 0) return;
+        queueMicrotask(() => {
+            if (dispatchingSpoofed || !state.running || state.spoofedGames.length === 0) return;
+            const dispatcher = findDispatcher();
+            const rgStore = findStore("RunningGameStore");
+            if (!dispatcher) return;
+            const live = rgStore?.getRunningGames?.() ?? [];
+            const livePids = new Set(live.map(g => g?.pid));
+            const missing = state.spoofedGames.filter(g => !livePids.has(g.pid));
+            if (missing.length === 0) return;
+            const real = live.filter(g => g && !state.spoofedPids.has(g.pid));
+            dispatchingSpoofed = true;
+            try {
+                dispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", added: missing, removed: [], games: [...real, ...state.spoofedGames] });
+            } catch { /* ignore */ } finally {
+                dispatchingSpoofed = false;
+            }
+        });
+    }
+
     function setSpoofedGames(entries) {
         const dispatcher = findDispatcher();
         const rgStore = findStore("RunningGameStore");
         if (!dispatcher) return;
-        const real = (rgStore?.getRunningGames?.() ?? []).filter(g => g && !state.spoofedPids.has(g.pid));
-        const prevPids = new Set(state.spoofedGames.map(g => g.pid));
+        const nowSec = Math.floor(Date.now() / 1_000);
+        entries.forEach(g => { g.lastFocused = nowSec; });
+        const live = rgStore?.getRunningGames?.() ?? [];
+        const livePids = new Set(live.map(g => g?.pid));
+        const real = live.filter(g => g && !state.spoofedPids.has(g.pid));
         const nextPids = new Set(entries.map(g => g.pid));
-        const added = entries.filter(g => !prevPids.has(g.pid));
+        const added = entries.filter(g => !livePids.has(g.pid));
         const removed = state.spoofedGames.filter(g => !nextPids.has(g.pid));
 
         entries.forEach(g => state.spoofedPids.add(g.pid));
         state.spoofedGames = [...entries];
 
+        if (entries.length > 0 && !watchingGuard) {
+            watchingGuard = true;
+            try { dispatcher.subscribe("RUNNING_GAMES_CHANGE", onExternalGamesChange); } catch { /* ignore */ }
+        } else if (entries.length === 0 && watchingGuard) {
+            watchingGuard = false;
+            try { dispatcher.unsubscribe("RUNNING_GAMES_CHANGE", onExternalGamesChange); } catch { /* ignore */ }
+        }
+
+        dispatchingSpoofed = true;
         try {
             dispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", added, removed, games: [...real, ...entries] });
             dispatcher.dispatch({ type: "RUNNING_GAME_SET_DEBUG_GAME", game: entries[0] ?? null });
@@ -344,7 +458,9 @@ https://github.com/aboveproof/BadgeFarmer
             for (let idx = entries.length; idx < 5; idx++) {
                 dispatcher.dispatch({ type: "LOCAL_ACTIVITY_UPDATE", socketId: `BadgeFarmer_${idx}`, activity: null });
             }
-        } catch { /* ignore */ }
+        } catch { /* ignore */ } finally {
+            dispatchingSpoofed = false;
+        }
 
         removed.forEach(g => state.spoofedPids.delete(g.pid));
     }
@@ -790,8 +906,9 @@ https://github.com/aboveproof/BadgeFarmer
 
     async function buildSessionEvents(game, durationMs, startedAt, now) {
         const duration = Math.min(Math.max(Math.floor(durationMs), MIN_DURATION_MS), MAX_SESSION_MS);
-        const start = startedAt != null ? Math.max(0, Math.floor(startedAt)) : Math.max(0, now - duration);
+        let start = startedAt != null ? Math.max(0, Math.floor(startedAt)) : Math.max(0, now - duration);
         const end = Math.min(now, start + duration);
+        if (end - start < MIN_DURATION_MS) start = Math.max(0, end - duration);
         const actual = Math.max(MIN_DURATION_MS, end - start);
         const sessionId = crypto.randomUUID();
         const locale = navigator.language || "en-US";
@@ -805,8 +922,8 @@ https://github.com/aboveproof/BadgeFarmer
 
         const launchProps = {
             ...shared,
-            client_track_timestamp: end,
-            client_send_timestamp: end,
+            client_track_timestamp: start,
+            client_send_timestamp: start,
             event_sequence_number: ++state.sequence,
             game: game.name,
             game_id: game.id,
@@ -823,7 +940,7 @@ https://github.com/aboveproof/BadgeFarmer
             overlay_method: "Disabled",
             activity_status_enabled: true,
             activity_status_shared_guilds: [],
-            current_user_status: "online",
+            current_user_status: readVisibleUserStatus(),
             game_detection_enabled: true,
             executable_path: game.exeName,
             voice_channel_id: null,
@@ -845,6 +962,10 @@ https://github.com/aboveproof/BadgeFarmer
             actual,
             events: [
                 {
+                    type: "launch_game",
+                    properties: launchProps
+                },
+                {
                     type: "running_game_heartbeat",
                     properties: {
                         ...shared,
@@ -863,10 +984,6 @@ https://github.com/aboveproof/BadgeFarmer
                         rtc_connection_id: null,
                         media_session_id: null
                     }
-                },
-                {
-                    type: "launch_game",
-                    properties: launchProps
                 },
                 {
                     type: "running_game_heartbeat",
@@ -890,6 +1007,79 @@ https://github.com/aboveproof/BadgeFarmer
                 }
             ]
         };
+    }
+
+    async function sendLiveGameHeartbeat(game, sessionId, durationMs, { initial = false, final = false, sendLaunch = false } = {}) {
+        const now = Date.now();
+        const locale = navigator.language || "en-US";
+        const shared = {
+            client_heartbeat_session_id: state.heartbeatSessionId,
+            launch_signature: state.launchSignature,
+            client_app_state: "focused"
+        };
+        const events = [];
+        if (sendLaunch) {
+            const fingerprint = await generateFingerprint(state.userId, game);
+            const launchProps = {
+                ...shared,
+                client_track_timestamp: now,
+                client_send_timestamp: now,
+                event_sequence_number: ++state.sequence,
+                game: game.name,
+                game_id: game.id,
+                verified: true,
+                elevated: false,
+                is_launcher: false,
+                game_platform: "desktop",
+                detection_method: "verified_game",
+                is_overlay_enabled: false,
+                is_overlay_game_enabled: true,
+                is_overlay_game_source: "OOP_DEFAULT_DATABASE",
+                fullscreen_type: "UNKNOWN",
+                hardware_display_count: 1,
+                overlay_method: "Disabled",
+                activity_status_enabled: true,
+                activity_status_shared_guilds: [],
+                current_user_status: readVisibleUserStatus(),
+                game_detection_enabled: true,
+                executable_path: game.exeName,
+                voice_channel_id: null,
+                voice_channel_type: null,
+                voice_channel_bitrate: null,
+                voice_channel_guild_id: null,
+                hidden_by_distributor: false,
+                game_metadata: null,
+                client_performance_cpu: null,
+                client_performance_memory: null,
+                cpu_core_count: null,
+                accessibility_features: 0,
+                rendered_locale: locale,
+                client_rtc_state: null
+            };
+            if (fingerprint) launchProps.executable_fingerprint = fingerprint;
+            events.push({ type: "launch_game", properties: launchProps });
+        }
+        events.push({
+            type: "running_game_heartbeat",
+            properties: {
+                ...shared,
+                client_track_timestamp: now,
+                client_send_timestamp: now,
+                event_sequence_number: ++state.sequence,
+                game_id: game.id,
+                game_name: game.name,
+                game_metadata: null,
+                game_executable: game.exeName,
+                game_detection_enabled: true,
+                initial_heartbeat: Boolean(initial),
+                final_heartbeat: Boolean(final),
+                game_session_id: sessionId,
+                duration_tracked_ms: Math.max(0, Math.round(durationMs)),
+                rtc_connection_id: null,
+                media_session_id: null
+            }
+        });
+        await postScience(events);
     }
 
     async function sendBatchWithRetry(sessions, signal) {
@@ -944,31 +1134,47 @@ https://github.com/aboveproof/BadgeFarmer
         clearSpoofedGames();
         state.running = false;
         state.mode = "IDLE";
+        state.streamViewers = null;
         state.watchingOwner = null;
         state.abort = null;
     }
 
-    async function runLiveGameTime(apps, startHours, neededHours, specificApp, concurrent, signal) {
+    async function runLiveGameTime(apps, startHours, neededHours, specificApps, concurrent, signal) {
         const dispatcher = findDispatcher();
         const rgStore = findStore("RunningGameStore");
         if (!dispatcher) throw new Error("Discord FluxDispatcher not found.");
 
-        const slotCount = specificApp ? 1 : Math.min(5, Math.max(1, Math.floor(concurrent || 1)));
+        const isWin = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
+        const pinned = Array.isArray(specificApps)
+            ? specificApps.filter(Boolean).slice(0, 5)
+            : (specificApps ? [specificApps] : []);
+        const slotCount = pinned.length > 0 ? pinned.length : Math.min(5, Math.max(1, Math.floor(concurrent || 1)));
         const startMs = Math.round(startHours * 3_600_000);
         const neededMs = Math.round(Math.max(0.1, neededHours) * 3_600_000);
         const rotated = new Set();
 
-        let sawNative = false;
+        const lastNativeByGame = new Map();
+        let activeGames = [];
         const onTrack = evt => {
-            if (evt?.event === "running_game_heartbeat" || evt?.event === "launch_game") sawNative = true;
+            if (evt?.event !== "running_game_heartbeat") return;
+            const gid = evt?.properties?.game_id;
+            if (typeof gid === "string" && activeGames.some(g => g.id === gid)) {
+                lastNativeByGame.set(gid, Date.now());
+            }
         };
         dispatcher.subscribe("TRACK", onTrack);
 
-        let activeGames = [];
+        const hasRecentNative = (gid, now) => {
+            if (!isWin) return false;
+            const ts = lastNativeByGame.get(gid) || 0;
+            return ts > 0 && now - ts < LIVE_FALLBACK_HEARTBEAT_MS + 60_000;
+        };
+
         let sessionIds = [];
-        let sentInitial = false;
-        let fallbackMs = 0;
-        let lastFallbackAt = Date.now();
+        let sentInitialByIdx = [];
+        let fallbackByIdx = [];
+        let lastFallbackByIdx = [];
+        let mountedAt = Date.now();
         let lastRotateAt = Date.now();
         let liveMs = 0;
         let unsavedMs = 0;
@@ -978,18 +1184,42 @@ https://github.com/aboveproof/BadgeFarmer
         async function mount(picked) {
             const now = Date.now();
             const entries = [];
+            const batchPids = new Set();
             for (const g of picked) {
                 const fp = await generateFingerprint(state.userId, g);
-                entries.push(buildSpoofedEntry(g, now, fp));
+                if (signal.aborted) return;
+                const entry = buildSpoofedEntry(g, now, fp, batchPids);
+                batchPids.add(entry.pid);
+                entries.push(entry);
                 rotated.add(g.id);
             }
+            if (signal.aborted) return;
             activeGames = picked;
             sessionIds = picked.map(() => crypto.randomUUID());
-            sentInitial = false;
-            fallbackMs = 0;
-            lastFallbackAt = now;
+            sentInitialByIdx = picked.map(() => false);
+            fallbackByIdx = picked.map(() => 0);
+            lastFallbackByIdx = picked.map(() => now);
+            lastNativeByGame.clear();
+            mountedAt = now;
             lastRotateAt = now;
             setSpoofedGames(entries);
+        }
+
+        async function flushFallbackFinal() {
+            const now = Date.now();
+            for (let i = 0; i < activeGames.length; i++) {
+                const g = activeGames[i];
+                const elapsed = fallbackByIdx[i] || 0;
+                if (hasRecentNative(g.id, now) || elapsed < MIN_DURATION_MS) continue;
+                fallbackByIdx[i] = 0;
+                try {
+                    if (!sentInitialByIdx[i]) {
+                        await sendLiveGameHeartbeat(g, sessionIds[i], 0, { initial: true, sendLaunch: true });
+                        sentInitialByIdx[i] = true;
+                    }
+                    await sendLiveGameHeartbeat(g, sessionIds[i], elapsed, { final: true });
+                } catch { /* best-effort */ }
+            }
         }
 
         function saveLive() {
@@ -1005,9 +1235,11 @@ https://github.com/aboveproof/BadgeFarmer
         }
 
         try {
-            const first = specificApp ? [specificApp] : selectFreshGames(apps, slotCount, rotated);
+            const first = pinned.length > 0 ? pinned : selectFreshGames(apps, slotCount, rotated);
             await mount(first);
-            log(`Live Game Time started: Playing ${first.map(g => g.name).join(", ")} (+${Math.round(neededHours * 10) / 10}h remaining)`);
+            if (signal.aborted) return false;
+            lastTick = Date.now();
+            log(`Live Game Time started: Playing ${first.map(g => g.name).join(", ")} (+${Math.round(neededHours * 10) / 10}h remaining, 1x real-time)`);
 
             while (!signal.aborted && liveMs < neededMs) {
                 const now = Date.now();
@@ -1015,44 +1247,57 @@ https://github.com/aboveproof/BadgeFarmer
                 const livePids = new Set(liveList.map(g => g?.pid));
                 if (state.spoofedGames.some(g => !livePids.has(g.pid))) {
                     setSpoofedGames(state.spoofedGames);
+                } else {
+                    const sec = Math.floor(now / 1_000);
+                    state.spoofedGames.forEach(g => { g.lastFocused = sec; });
                 }
 
+                // Discord deduplicates concurrent overlapping sessions to 1x wall-clock Game Time.
                 const wallDelta = Math.min(Math.max(0, now - lastTick), LIVE_TICK_MS * 3);
                 lastTick = now;
-                const creditDelta = wallDelta * activeGames.length;
-                liveMs += creditDelta;
-                unsavedMs += creditDelta;
-                fallbackMs += wallDelta;
+                liveMs += wallDelta;
+                unsavedMs += wallDelta;
+                for (let i = 0; i < activeGames.length; i++) {
+                    fallbackByIdx[i] = (fallbackByIdx[i] || 0) + wallDelta;
+                }
                 state.creditedHours = Math.round(((startMs + Math.min(liveMs, neededMs)) / 3_600_000) * 100) / 100;
 
                 if (unsavedMs >= 24_000) saveLive();
 
-                if (!sawNative && now - lastFallbackAt >= LIVE_FALLBACK_HEARTBEAT_MS && fallbackMs >= MIN_DURATION_MS) {
-                    const beatMs = fallbackMs;
-                    fallbackMs = 0;
-                    lastFallbackAt = now;
-                    for (let i = 0; i < activeGames.length && !signal.aborted; i++) {
-                        const g = activeGames[i];
-                        const built = await buildSessionEvents(g, beatMs, now - beatMs, now);
-                        const evts = sentInitial ? [built.events[2]] : built.events;
-                        evts.forEach(ev => {
-                            if (ev.type === "running_game_heartbeat") {
-                                ev.properties.game_session_id = sessionIds[i];
-                                if (sentInitial) ev.properties.final_heartbeat = false;
-                            }
-                        });
-                        await postScience(evts).catch(() => undefined);
+                for (let i = 0; i < activeGames.length && !signal.aborted; i++) {
+                    const g = activeGames[i];
+                    if (hasRecentNative(g.id, now)) continue;
+                    if (!sentInitialByIdx[i] && now - mountedAt >= 15_000) {
+                        try {
+                            await sendLiveGameHeartbeat(g, sessionIds[i], 0, { initial: true, sendLaunch: true });
+                            sentInitialByIdx[i] = true;
+                        } catch { /* retry next tick */ }
                     }
-                    sentInitial = true;
+                    if (now - (lastFallbackByIdx[i] || mountedAt) >= LIVE_FALLBACK_HEARTBEAT_MS && (fallbackByIdx[i] || 0) >= MIN_DURATION_MS) {
+                        const beatMs = fallbackByIdx[i];
+                        try {
+                            await sendLiveGameHeartbeat(g, sessionIds[i], beatMs, { initial: false, final: false });
+                            fallbackByIdx[i] = 0;
+                            lastFallbackByIdx[i] = now;
+                        } catch {
+                            lastFallbackByIdx[i] = now - LIVE_FALLBACK_HEARTBEAT_MS + 30_000;
+                        }
+                    }
                 }
 
-                if (!specificApp && now - lastRotateAt >= LIVE_ROTATE_MS && liveMs < neededMs) {
+                if (pinned.length === 0 && now - lastRotateAt >= LIVE_ROTATE_MS && liveMs < neededMs) {
+                    await flushFallbackFinal();
                     const next = selectFreshGames(apps, slotCount, rotated);
-                    if (next.length > 0) await mount(next);
+                    if (!signal.aborted && next.length > 0) {
+                        await mount(next);
+                        lastTick = Date.now();
+                    }
                 }
 
-                await wait(Math.min(LIVE_TICK_MS, Math.max(1_000, Math.ceil((neededMs - liveMs) / Math.max(1, activeGames.length)))), signal);
+                await wait(Math.min(LIVE_TICK_MS, Math.max(1_000, neededMs - liveMs)), signal);
             }
+
+            if (!signal.aborted) await flushFallbackFinal();
         } finally {
             saveLive();
             dispatcher.unsubscribe("TRACK", onTrack);
@@ -1287,6 +1532,7 @@ https://github.com/aboveproof/BadgeFarmer
 
         function cleanupStream() {
             saveStreamProgress();
+            state.streamViewers = null;
             try {
                 if (owns && stopStreamFn) {
                     const active = streamingStore.getCurrentUserActiveStream();
@@ -1303,18 +1549,29 @@ https://github.com/aboveproof/BadgeFarmer
             }
         }
 
+        let voiceLostSince = null;
+
         try {
             log(`Streaming: resuming at ${startHours}h (+${Math.round(neededHours * 10) / 10}h remaining). Keep a viewer watching.`);
 
             while (!signal.aborted && liveMs < neededMs) {
                 const channelId = selectedStore?.getVoiceChannelId?.();
                 const channel = channelId ? channelStore?.getChannel?.(channelId) : null;
+                const now = Date.now();
                 if (!channel) {
+                    if (owns || liveMs > 0) {
+                        voiceLostSince ??= now;
+                        if (now - voiceLostSince < 30_000) {
+                            lastTick = now;
+                            await wait(3_000, signal);
+                            continue;
+                        }
+                    }
                     log("Join a voice channel before streaming.", false);
                     break;
                 }
+                voiceLostSince = null;
 
-                const now = Date.now();
                 if (rtcStore?.isConnected && !rtcStore.isConnected()) {
                     lastTick = now;
                     await wait(3_000, signal);
@@ -1322,6 +1579,7 @@ https://github.com/aboveproof/BadgeFarmer
                 }
 
                 let stream = streamingStore.getCurrentUserActiveStream();
+                if (stream && (stream.state === "ENDED" || stream.state === "FAILED")) stream = null;
                 if (!stream && startStreamFn && getSourcesFn && mediaStore?.getMediaEngine) {
                     try {
                         const engine = mediaStore.getMediaEngine();
@@ -1329,7 +1587,7 @@ https://github.com/aboveproof/BadgeFarmer
                         const sources = getSourcesFn.length === 3
                             ? await getSourcesFn(engine, ["screen", "window"], null)
                             : await getSourcesFn(engine, isWin, ["screen", "window"], null);
-                        const source = sources?.[0];
+                        const source = sources?.find(s => String(s?.id || "").startsWith("screen:")) ?? sources?.[0];
                         if (source) {
                             startStreamFn(channel.guild_id ?? null, channel.id, {
                                 pid: null,
@@ -1339,8 +1597,10 @@ https://github.com/aboveproof/BadgeFarmer
                                 sound: false,
                                 previewDisabled: lowPower
                             });
+                            owns = true;
                             await wait(2_500, signal);
                             stream = streamingStore.getCurrentUserActiveStream();
+                            if (stream && (stream.state === "ENDED" || stream.state === "FAILED")) stream = null;
                         }
                     } catch (err) {
                         log(`Auto-start Go Live failed (${err.message}). Click Go Live in Discord.`, false);
@@ -1373,7 +1633,7 @@ https://github.com/aboveproof/BadgeFarmer
                     warnedNoViewers = true;
                 }
 
-                if (checkpoint && now - segmentStart >= STREAM_CHECKPOINT_MS && liveMs < neededMs) {
+                if (checkpoint && viewers > 0 && now - segmentStart >= STREAM_CHECKPOINT_MS && liveMs < neededMs) {
                     saveStreamProgress();
                     if (stopStreamFn) stopStreamFn(key);
                     segmentStart = Date.now();
@@ -1448,7 +1708,13 @@ https://github.com/aboveproof/BadgeFarmer
 
     const BadgeFarmer = {
         get token() { return state.token ? "[set]" : ""; },
-        set token(value) { state.token = typeof value === "string" ? value.trim() : ""; },
+        set token(value) {
+            state.token = typeof value === "string" ? value.trim() : "";
+            state.analyticsToken = "";
+            state.analyticsFetchedAt = 0;
+            state.userId = "";
+            state.fingerprints.clear();
+        },
         get status() {
             return {
                 running: state.running,
@@ -1485,19 +1751,29 @@ https://github.com/aboveproof/BadgeFarmer
         },
 
         async setBaseline({ time, variety, stream } = {}) {
-            ensureAuth();
-            await ensureAnalyticsToken();
+            const uid = state.userId || findStore("UserStore")?.getCurrentUser?.()?.id || "";
+            if (!uid) {
+                ensureAuth();
+                await ensureAnalyticsToken();
+            } else {
+                state.userId = uid;
+            }
             const ledger = readLedger(state.userId);
-            if (typeof time === "number" && time >= 0) ledger.manualTime = time;
-            if (typeof variety === "number" && variety >= 0) ledger.manualVariety = Math.floor(variety);
-            if (typeof stream === "number" && stream >= 0) ledger.manualStream = stream;
+            if (typeof time === "number" && Number.isFinite(time) && time >= 0) ledger.manualTime = time;
+            if (typeof variety === "number" && Number.isFinite(variety) && variety >= 0) ledger.manualVariety = Math.floor(variety);
+            if (typeof stream === "number" && Number.isFinite(stream) && stream >= 0) ledger.manualStream = stream;
             writeLedger(state.userId, ledger);
             return BadgeFarmer.progress();
         },
 
         async resetProgress() {
-            ensureAuth();
-            await ensureAnalyticsToken();
+            const uid = state.userId || findStore("UserStore")?.getCurrentUser?.()?.id || "";
+            if (!uid) {
+                ensureAuth();
+                await ensureAnalyticsToken();
+            } else {
+                state.userId = uid;
+            }
             try {
                 localStorage.removeItem(`${STORAGE_LEDGER_PREFIX}${state.userId || "anon"}`);
             } catch { /* ignore */ }
@@ -1511,22 +1787,37 @@ https://github.com/aboveproof/BadgeFarmer
         },
 
         async liveTime(targetHours = 20, gameNameOrConcurrent = 1, opts = {}) {
+            const safeHours = Number.isFinite(targetHours) && targetHours > 0 ? targetHours : 20;
             const summary = await fetchProgressSummary();
             const apps = await loadCatalogue();
             const force = opts?.force === true;
-            const startHours = force ? summary.time.current : Math.min(targetHours, summary.time.current);
-            const needed = force ? targetHours : Math.max(0, targetHours - startHours);
+            const startHours = force ? summary.time.current : Math.min(safeHours, summary.time.current);
+            const needed = force ? safeHours : Math.max(0, safeHours - startHours);
             if (needed * 3_600_000 < 30_000) {
                 log(`Already at ${summary.time.current}h (${summary.time.tier}). Pass { force: true } as 3rd arg to add more.`);
                 return;
             }
             let specific = null;
             let concurrent = 1;
-            if (typeof gameNameOrConcurrent === "string" && gameNameOrConcurrent.trim() !== "") {
-                specific = rankSearch(apps, gameNameOrConcurrent)[0] ?? null;
-                if (!specific) throw new Error(`No Windows game matched "${gameNameOrConcurrent}".`);
-            } else if (typeof gameNameOrConcurrent === "number") {
-                concurrent = gameNameOrConcurrent;
+            if (Array.isArray(gameNameOrConcurrent)) {
+                const picked = [];
+                const seen = new Set();
+                for (const name of gameNameOrConcurrent) {
+                    if (typeof name !== "string" || name.trim() === "") continue;
+                    const match = rankSearch(apps, name)[0];
+                    if (!match) throw new Error(`No Windows game matched "${name}".`);
+                    if (!seen.has(match.id) && picked.length < 5) {
+                        seen.add(match.id);
+                        picked.push(match);
+                    }
+                }
+                if (picked.length > 0) specific = picked;
+            } else if (typeof gameNameOrConcurrent === "string" && gameNameOrConcurrent.trim() !== "") {
+                const match = rankSearch(apps, gameNameOrConcurrent)[0] ?? null;
+                if (!match) throw new Error(`No Windows game matched "${gameNameOrConcurrent}".`);
+                specific = [match];
+            } else if (typeof gameNameOrConcurrent === "number" && Number.isFinite(gameNameOrConcurrent)) {
+                concurrent = Math.min(5, Math.max(1, Math.floor(gameNameOrConcurrent)));
             }
             const signal = begin("LIVE_TIME");
             try {
@@ -1541,16 +1832,18 @@ https://github.com/aboveproof/BadgeFarmer
             const apps = await loadCatalogue();
 
             if (typeof targetOrName === "number") {
+                const safeTarget = Number.isFinite(targetOrName) && targetOrName > 0 ? targetOrName : 5_000;
+                const safePerGame = Number.isFinite(hoursOrPerGame) && hoursOrPerGame >= 1 ? hoursOrPerGame : 2;
                 const force = opts?.force === true;
-                const startHours = force ? summary.time.current : Math.min(targetOrName, summary.time.current);
-                const needed = force ? targetOrName : Math.max(0, targetOrName - startHours);
+                const startHours = force ? summary.time.current : Math.min(safeTarget, summary.time.current);
+                const needed = force ? safeTarget : Math.max(0, safeTarget - startHours);
                 if (needed * 3_600_000 < MIN_DURATION_MS) {
                     log(`Already at ${summary.time.current}h (${summary.time.tier}). Pass { force: true } as 3rd arg to add more.`);
                     return;
                 }
                 const signal = begin("GAME_TIME");
                 try {
-                    await runSpreadGameTime(apps, startHours, summary.variety.current, needed, hoursOrPerGame, signal);
+                    await runSpreadGameTime(apps, startHours, summary.variety.current, needed, safePerGame, signal);
                 } finally {
                     finish();
                 }
@@ -1560,38 +1853,42 @@ https://github.com/aboveproof/BadgeFarmer
             const matches = rankSearch(apps, String(targetOrName));
             const app = matches[0];
             if (!app) throw new Error(`No Windows game matched "${targetOrName}".`);
+            const safeSingleHours = Number.isFinite(hoursOrPerGame) && hoursOrPerGame > 0 ? hoursOrPerGame : 24;
             const chunkHours = typeof opts === "number" ? opts : (opts?.chunkHours ?? 2);
             const signal = begin("GAME_TIME");
             try {
-                await runSingleGameTime(app, summary.time.current, summary.variety.current, hoursOrPerGame, chunkHours, signal);
+                await runSingleGameTime(app, summary.time.current, summary.variety.current, safeSingleHours, chunkHours, signal);
             } finally {
                 finish();
             }
         },
 
         async variety(minutesPerGame = 5, count = 100, opts = {}) {
+            const safeMinutes = Number.isFinite(minutesPerGame) && minutesPerGame >= 1 ? minutesPerGame : 5;
+            const safeCount = Number.isFinite(count) && count >= 1 ? Math.floor(count) : 100;
             const summary = await fetchProgressSummary();
             const apps = await loadCatalogue();
             const force = opts?.force === true;
-            const startGames = force ? summary.variety.current : Math.min(count, summary.variety.current);
-            const needed = force ? count : Math.max(0, count - startGames);
+            const startGames = force ? summary.variety.current : Math.min(safeCount, summary.variety.current);
+            const needed = force ? safeCount : Math.max(0, safeCount - startGames);
             if (needed <= 0) {
                 log(`Already at ${summary.variety.current} unique games (${summary.variety.tier}). Pass { force: true } as 3rd arg to add more.`);
                 return;
             }
             const signal = begin("VARIETY");
             try {
-                await runVariety(selectFreshGames(apps, needed), startGames, summary.time.current, minutesPerGame, signal);
+                await runVariety(selectFreshGames(apps, needed), startGames, summary.time.current, safeMinutes, signal);
             } finally {
                 finish();
             }
         },
 
         async stream(hours = 20, opts = {}) {
+            const safeHours = Number.isFinite(hours) && hours > 0 ? hours : 20;
             const summary = await fetchProgressSummary();
             const force = opts?.force === true;
-            const startHours = force ? summary.stream.current : Math.min(hours, summary.stream.current);
-            const needed = force ? hours : Math.max(0, hours - startHours);
+            const startHours = force ? summary.stream.current : Math.min(safeHours, summary.stream.current);
+            const needed = force ? safeHours : Math.max(0, safeHours - startHours);
             if (needed * 3_600_000 < 30_000) {
                 log(`Already at ${summary.stream.current}h (${summary.stream.tier}). Pick a higher target or pass { force: true }.`);
                 return;
@@ -1627,7 +1924,8 @@ https://github.com/aboveproof/BadgeFarmer
             const signal = begin("MAX_ALL");
             try {
                 if (missingGames > 0) {
-                    await runVariety(selectFreshGames(apps, missingGames), summary.variety.current, summary.time.current, 5, signal);
+                    const ok = await runVariety(selectFreshGames(apps, missingGames), summary.variety.current, summary.time.current, 5, signal);
+                    if (!ok || signal.aborted) return;
                 }
                 if (!signal.aborted && missingHours * 3_600_000 >= 30_000) {
                     await runLiveGameTime(apps, summary.time.current, missingHours, null, 1, signal);
@@ -1638,8 +1936,15 @@ https://github.com/aboveproof/BadgeFarmer
         }
     };
 
-    if (typeof window !== "undefined") window.BadgeFarmer = BadgeFarmer;
-    else globalThis.BadgeFarmer = BadgeFarmer;
+    if (typeof window !== "undefined") {
+        window.BadgeFarmer = BadgeFarmer;
+        window.__bfUnload = () => {
+            try { BadgeFarmer.stop(); } catch { /* ignore */ }
+        };
+        window.addEventListener("beforeunload", window.__bfUnload);
+    } else {
+        globalThis.BadgeFarmer = BadgeFarmer;
+    }
 
     log("Loaded. Try BadgeFarmer.progress(), .liveTime(20), .gameTime(5000), .variety(), .stream(20), .watch(), .maxAll(), .stop()");
     return BadgeFarmer;

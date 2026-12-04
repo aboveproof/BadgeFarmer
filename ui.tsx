@@ -131,7 +131,17 @@ function useVoiceReadiness(active: boolean): VoiceReadiness {
 
     useEffect(() => {
         if (!active) return;
-        const refresh = () => setVoice(Farmer.getVoiceState());
+        const refresh = () => {
+            const next = Farmer.getVoiceState();
+            setVoice(prev => (
+                prev.channelName === next.channelName
+                && prev.peersInChannel === next.peersInChannel
+                && prev.problem === next.problem
+                && prev.watchProblem === next.watchProblem
+                    ? prev
+                    : next
+            ));
+        };
         refresh();
         SelectedChannelStore?.addChangeListener?.(refresh);
         VoiceStateStore?.addChangeListener?.(refresh);
@@ -160,14 +170,20 @@ function useStreamSources(active: boolean): {
     const [tick, setTick] = useState(0);
 
     useEffect(() => {
-        if (!active) return;
+        if (!active) {
+            setLoading(false);
+            return;
+        }
         let cancelled = false;
         setLoading(true);
         Farmer.listStreamSources()
             .then(list => { if (!cancelled) setSources(list); })
             .catch(() => { if (!cancelled) setSources([]); })
             .finally(() => { if (!cancelled) setLoading(false); });
-        return () => { cancelled = true; };
+        return () => {
+            cancelled = true;
+            setLoading(false);
+        };
     }, [active, tick]);
 
     return {
@@ -271,20 +287,36 @@ function ProgressOverview({
             timeHours: parsedTime.num,
             varietyGames: parsedVariety.num,
             streamHours: parsedStream.num
-        }).then(() => {
-            setEditing(false);
-            showToast({ text: "Saved your starting progress baseline.", variant: "success" });
-        });
+        })
+            .then(ok => {
+                if (!ok) {
+                    showToast({ text: "Log in to Discord before saving baselines.", variant: "critical" });
+                    return;
+                }
+                setEditing(false);
+                showToast({ text: "Saved your starting progress baseline.", variant: "success" });
+            })
+            .catch(() => {
+                showToast({ text: "Could not save progress baseline.", variant: "critical" });
+            });
     }
 
     function resetCache() {
-        void Farmer.resetLocalProgressCache().then(() => {
-            setBaseTime("");
-            setBaseVariety("");
-            setBaseStream("");
-            setEditing(false);
-            showToast({ text: "Cleared local BadgeFarmer progress cache.", variant: "success" });
-        });
+        void Farmer.resetLocalProgressCache()
+            .then(ok => {
+                if (!ok) {
+                    showToast({ text: "Log in to Discord before resetting cache.", variant: "critical" });
+                    return;
+                }
+                setBaseTime("");
+                setBaseVariety("");
+                setBaseStream("");
+                setEditing(false);
+                showToast({ text: "Cleared local BadgeFarmer progress cache.", variant: "success" });
+            })
+            .catch(() => {
+                showToast({ text: "Could not clear progress cache.", variant: "critical" });
+            });
     }
 
     const cards: Array<{ tab: Tab; title: string; singular: string; plural: string; data: TrackProgress; maxAt: number; }> = [
@@ -543,6 +575,8 @@ function ModePills<T extends string>({ options, value, disabled, onChange }: {
     );
 }
 
+let pickerIdCounter = 0;
+
 function GamePicker({ apps, error, selected, onSelect, disabled, emptyPlaceholder }: {
     apps: DetectableApp[] | null;
     error: string | null;
@@ -556,6 +590,8 @@ function GamePicker({ apps, error, selected, onSelect, disabled, emptyPlaceholde
     const [highlight, setHighlight] = useState(0);
     const wrapRef = useRef<HTMLDivElement>(null);
     const listRef = useRef<HTMLDivElement>(null);
+    const listIdRef = useRef<string>("");
+    if (listIdRef.current === "") listIdRef.current = `vc-badge-farmer-results-${++pickerIdCounter}`;
 
     const indexed = useMemo<IndexedApp[]>(() => {
         if (apps == null) return [];
@@ -593,7 +629,11 @@ function GamePicker({ apps, error, selected, onSelect, disabled, emptyPlaceholde
         return matches.slice(0, MAX_RESULTS);
     }, [indexed, query]);
 
-    const showResults = open && results.length > 0;
+    useEffect(() => {
+        if (disabled) setOpen(false);
+    }, [disabled]);
+
+    const showResults = !disabled && open && results.length > 0;
     const activeIndex = highlight < results.length ? highlight : 0;
 
     useEffect(() => {
@@ -612,6 +652,7 @@ function GamePicker({ apps, error, selected, onSelect, disabled, emptyPlaceholde
     }, [showResults]);
 
     function choose(app: DetectableApp) {
+        if (disabled) return;
         onSelect(app);
         setQuery("");
         setOpen(false);
@@ -620,6 +661,10 @@ function GamePicker({ apps, error, selected, onSelect, disabled, emptyPlaceholde
 
     function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
         if (event.key === "Escape") {
+            if (open || query !== "") {
+                event.preventDefault();
+                event.stopPropagation();
+            }
             setOpen(false);
             setQuery("");
             return;
@@ -671,7 +716,7 @@ function GamePicker({ apps, error, selected, onSelect, disabled, emptyPlaceholde
                     spellCheck={false}
                     role="combobox"
                     aria-expanded={showResults}
-                    aria-controls="vc-badge-farmer-results"
+                    aria-controls={listIdRef.current}
                     aria-label="Search for a game"
                     onFocus={() => setOpen(true)}
                     onChange={event => {
@@ -696,12 +741,13 @@ function GamePicker({ apps, error, selected, onSelect, disabled, emptyPlaceholde
                 )}
             </span>
             {showResults && (
-                <div className={cl("results")} id="vc-badge-farmer-results" role="listbox" ref={listRef}>
+                <div className={cl("results")} id={listIdRef.current} role="listbox" ref={listRef}>
                     {results.map((item, index) => (
                         <button
                             key={item.app.id}
                             type="button"
                             role="option"
+                            disabled={disabled}
                             aria-selected={index === activeIndex}
                             className={cl("result", { "result-active": index === activeIndex })}
                             onMouseEnter={() => setHighlight(index)}
@@ -714,7 +760,223 @@ function GamePicker({ apps, error, selected, onSelect, disabled, emptyPlaceholde
                     ))}
                 </div>
             )}
-            {open && query.trim().length >= 2 && results.length === 0 && apps != null && (
+            {open && !disabled && query.trim().length >= 2 && results.length === 0 && apps != null && (
+                <span className={cl("field-note")}>No Windows game in Discord's catalog matches that name.</span>
+            )}
+        </div>
+    );
+}
+
+function MultiGamePicker({ apps, error, selected, max, onChange, disabled, emptyPlaceholder }: {
+    apps: DetectableApp[] | null;
+    error: string | null;
+    selected: DetectableApp[];
+    max: number;
+    onChange: (apps: DetectableApp[]) => void;
+    disabled: boolean;
+    emptyPlaceholder?: string;
+}) {
+    const [query, setQuery] = useState("");
+    const [open, setOpen] = useState(false);
+    const [highlight, setHighlight] = useState(0);
+    const wrapRef = useRef<HTMLDivElement>(null);
+    const listRef = useRef<HTMLDivElement>(null);
+    const listIdRef = useRef<string>("");
+    if (listIdRef.current === "") listIdRef.current = `vc-badge-farmer-results-${++pickerIdCounter}`;
+
+    const selectedIds = useMemo(() => new Set(selected.map(a => a.id)), [selected]);
+    const atLimit = selected.length >= max;
+
+    const indexed = useMemo<IndexedApp[]>(() => {
+        if (apps == null) return [];
+        return apps.map(app => ({
+            app,
+            lower: app.name.toLowerCase(),
+            aliases: (app.aliases ?? []).map(alias => alias.toLowerCase()),
+            exe: Farmer.executableFor(app)
+        }));
+    }, [apps]);
+
+    const results = useMemo(() => {
+        const needle = query.trim().toLowerCase();
+        if (indexed.length === 0 || needle.length < 2) return [];
+
+        const matches: IndexedApp[] = [];
+        for (const item of indexed) {
+            if (selectedIds.has(item.app.id)) continue;
+            if (item.lower.includes(needle) || item.aliases.some(alias => alias.includes(needle))) {
+                matches.push(item);
+            }
+        }
+
+        matches.sort((left, right) => {
+            const leftExact = Number(left.lower === needle);
+            const rightExact = Number(right.lower === needle);
+            if (leftExact !== rightExact) return rightExact - leftExact;
+
+            const leftPrefix = Number(left.lower.startsWith(needle));
+            const rightPrefix = Number(right.lower.startsWith(needle));
+            if (leftPrefix !== rightPrefix) return rightPrefix - leftPrefix;
+
+            return left.app.name.length - right.app.name.length || left.app.name.localeCompare(right.app.name);
+        });
+
+        return matches.slice(0, MAX_RESULTS);
+    }, [indexed, query, selectedIds]);
+
+    useEffect(() => {
+        if (disabled || atLimit) setOpen(false);
+    }, [disabled, atLimit]);
+
+    const showResults = !disabled && !atLimit && open && results.length > 0;
+    const activeIndex = highlight < results.length ? highlight : 0;
+
+    useEffect(() => {
+        if (!showResults) return;
+        const row = listRef.current?.children[activeIndex] as HTMLElement | undefined;
+        row?.scrollIntoView({ block: "nearest" });
+    }, [showResults, activeIndex]);
+
+    useEffect(() => {
+        if (!showResults) return;
+        function onMouseDown(event: MouseEvent) {
+            if (!wrapRef.current?.contains(event.target as Node | null)) setOpen(false);
+        }
+        document.addEventListener("mousedown", onMouseDown);
+        return () => document.removeEventListener("mousedown", onMouseDown);
+    }, [showResults]);
+
+    function addGame(app: DetectableApp) {
+        if (disabled || atLimit || selectedIds.has(app.id)) return;
+        onChange([...selected, app]);
+        setQuery("");
+        setOpen(false);
+        setHighlight(0);
+    }
+
+    function removeGame(id: string) {
+        if (disabled) return;
+        onChange(selected.filter(a => a.id !== id));
+    }
+
+    function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+        if (event.key === "Escape") {
+            if (open || query !== "") {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+            setOpen(false);
+            setQuery("");
+            return;
+        }
+        if (results.length === 0) return;
+        if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setOpen(true);
+            setHighlight(Math.min(activeIndex + 1, results.length - 1));
+        } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            setOpen(true);
+            setHighlight(Math.max(activeIndex - 1, 0));
+        } else if (event.key === "Enter" && showResults) {
+            event.preventDefault();
+            const picked = results[activeIndex];
+            if (picked != null) addGame(picked.app);
+        }
+    }
+
+    const placeholder = error != null
+        ? "Game list unavailable"
+        : apps == null
+            ? "Loading Discord's game list"
+            : atLimit
+                ? `Maximum ${max} games pinned`
+                : selected.length > 0
+                    ? `Add another game (${selected.length}/${max} pinned)`
+                    : (emptyPlaceholder ?? `Auto-pick games (or search to pin up to ${max})`);
+
+    return (
+        <div className={cl("search")} ref={wrapRef}>
+            {selected.length > 0 && (
+                <div className={cl("chips")}>
+                    {selected.map(app => (
+                        <span key={app.id} className={cl("chip")} title={Farmer.executableFor(app)}>
+                            <span className={cl("chip-name")}>{app.name}</span>
+                            <button
+                                type="button"
+                                className={cl("chip-remove")}
+                                aria-label={`Remove ${app.name}`}
+                                disabled={disabled}
+                                onClick={() => removeGame(app.id)}
+                            >
+                                ×
+                            </button>
+                        </span>
+                    ))}
+                    <button
+                        type="button"
+                        className={cl("ghost", "ghost-sm")}
+                        disabled={disabled}
+                        onClick={() => onChange([])}
+                    >
+                        Auto-rotate
+                    </button>
+                </div>
+            )}
+            <span className={cl("input-wrap")}>
+                <input
+                    className={cl("input")}
+                    value={query}
+                    placeholder={placeholder}
+                    disabled={disabled || apps == null || atLimit}
+                    spellCheck={false}
+                    role="combobox"
+                    aria-expanded={showResults}
+                    aria-controls={listIdRef.current}
+                    aria-label="Search to pin up to 5 games"
+                    onFocus={() => setOpen(true)}
+                    onChange={event => {
+                        setQuery(event.currentTarget.value);
+                        setOpen(true);
+                        setHighlight(0);
+                    }}
+                    onKeyDown={onKeyDown}
+                />
+                {query !== "" && !disabled && (
+                    <button
+                        type="button"
+                        className={cl("clear")}
+                        aria-label="Clear search"
+                        onClick={() => {
+                            setQuery("");
+                            setOpen(false);
+                        }}
+                    >
+                        ×
+                    </button>
+                )}
+            </span>
+            {showResults && (
+                <div className={cl("results")} id={listIdRef.current} role="listbox" ref={listRef}>
+                    {results.map((item, index) => (
+                        <button
+                            key={item.app.id}
+                            type="button"
+                            role="option"
+                            disabled={disabled}
+                            aria-selected={index === activeIndex}
+                            className={cl("result", { "result-active": index === activeIndex })}
+                            onMouseEnter={() => setHighlight(index)}
+                            onMouseDown={event => event.preventDefault()}
+                            onClick={() => addGame(item.app)}
+                        >
+                            <span className={cl("result-name")}>{item.app.name}</span>
+                            <span className={cl("result-meta")}>{item.exe}</span>
+                        </button>
+                    ))}
+                </div>
+            )}
+            {open && !disabled && !atLimit && query.trim().length >= 2 && results.length === 0 && apps != null && (
                 <span className={cl("field-note")}>No Windows game in Discord's catalog matches that name.</span>
             )}
         </div>
@@ -761,8 +1023,7 @@ function liveView(status: FarmerStatus): LiveView {
         : liveExtraCount > 0
             ? `Playing ${game} + ${liveExtraCount} more${liveBeatsSuffix}`
             : `Playing ${game}${liveBeatsSuffix}`;
-    const liveRate = Math.max(1, status.concurrentGames);
-    const liveRemainingSec = Math.max(0, ((status.hoursTarget - status.hoursCredited) * 3_600) / liveRate);
+    const liveRemainingSec = Math.max(0, (status.hoursTarget - status.hoursCredited) * 3_600);
     const liveRightNote = !status.livePaused && liveRemainingSec > 0
         ? `${formatDuration(liveRemainingSec).replace(/^about /, "~")} left`
         : null;
@@ -829,13 +1090,13 @@ function liveView(status: FarmerStatus): LiveView {
         case "VARIETY": return variety;
         case "STREAM": return stream;
         default: {
-            if (status.streamTarget > 0) {
+            if (status.phase === "STREAM" || status.streamTarget > 0) {
                 return { ...stream, title: "Step 2 of 2 · Streaming" };
             }
-            if (status.gamesTarget === 0 && status.concurrentGames > 0) {
+            if (status.phase === "LIVE_TIME" || status.hoursTarget > 0) {
                 return { ...liveTime, title: "Step 2 of 2 · Live Game Time" };
             }
-            return { ...time, title: "Step 1 of 2 · Game Time & Variety" };
+            return { ...variety, title: "Step 1 of 2 · Game Variety" };
         }
     }
 }
@@ -843,9 +1104,12 @@ function liveView(status: FarmerStatus): LiveView {
 function LiveCard({ status }: { status: FarmerStatus; }) {
     const view = liveView(status);
     const pct = view.target > 0 ? Math.min(100, (view.current / view.target) * 100) : 0;
+    const formattedCurrent = view.unit === "hours" && (!Number.isInteger(view.target) || view.target - view.current < 1)
+        ? (Math.round(view.current * 10) / 10).toLocaleString()
+        : formatCount(view.current);
 
     return (
-        <section className={cl("live")} aria-live="polite">
+        <section className={cl("live")}>
             <div className={cl("live-head")}>
                 <div className={cl("live-title")}>
                     <span className={cl("pulse", { "pulse-paused": view.paused })} />
@@ -863,7 +1127,7 @@ function LiveCard({ status }: { status: FarmerStatus; }) {
             ) : (
                 <>
                     <div className={cl("live-figure")}>
-                        <span className={cl("live-number")}>{formatCount(view.current)}</span>
+                        <span className={cl("live-number")}>{formattedCurrent}</span>
                         <span className={cl("live-target")}>of {view.target.toLocaleString()} {view.unit}</span>
                         <span className={cl("live-pct")}>{Math.floor(pct)}%</span>
                     </div>
@@ -1039,6 +1303,7 @@ function SourcePicker({ sources, value, loading, disabled, onChange }: {
         function onKey(event: globalThis.KeyboardEvent) {
             if (event.key === "Escape") {
                 event.preventDefault();
+                event.stopPropagation();
                 setOpen(false);
                 triggerRef.current?.focus();
             }
@@ -1050,12 +1315,12 @@ function SourcePicker({ sources, value, loading, disabled, onChange }: {
         }
 
         document.addEventListener("mousedown", onMouseDown);
-        document.addEventListener("keydown", onKey);
+        document.addEventListener("keydown", onKey, true);
         window.addEventListener("resize", onViewportChange);
         window.addEventListener("scroll", onViewportChange, true);
         return () => {
             document.removeEventListener("mousedown", onMouseDown);
-            document.removeEventListener("keydown", onKey);
+            document.removeEventListener("keydown", onKey, true);
             window.removeEventListener("resize", onViewportChange);
             window.removeEventListener("scroll", onViewportChange, true);
         };
@@ -1107,6 +1372,7 @@ function SourcePicker({ sources, value, loading, disabled, onChange }: {
             if (chosen != null) pick(chosen);
         } else if (event.key === "Escape" && open) {
             event.preventDefault();
+            event.stopPropagation();
             setOpen(false);
         }
     }
@@ -1201,7 +1467,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
     const [tab, setTab] = useState<Tab>("time");
     const [timeStrategy, setTimeStrategy] = useState<TimeStrategy>("live");
     const [goalMode, setGoalMode] = useState<GoalMode>("delta");
-    const [liveSelected, setLiveSelected] = useState<DetectableApp | null>(null);
+    const [liveSelectedApps, setLiveSelectedApps] = useState<DetectableApp[]>([]);
     const [liveTarget, setLiveTarget] = useState("1");
     const [liveTouched, setLiveTouched] = useState(false);
     const [liveConcurrent, setLiveConcurrent] = useState("1");
@@ -1218,9 +1484,10 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
     const [lowPower, setLowPower] = useState(true);
     const [checkpoint, setCheckpoint] = useState(false);
     const [idleWithStream, setIdleWithStream] = useState(false);
+    const [streamCoGame, setStreamCoGame] = useState<DetectableApp | null>(null);
     const [copiedAlt, setCopiedAlt] = useState(false);
 
-    const busy = status.mode !== "IDLE";
+    const busy = status.mode !== "IDLE" || status.starting;
     const subtractExisting = goalMode === "delta";
     const personalization = isPersonalizationEnabled();
     const noTrackState = Farmer.getNoTrackStreamState();
@@ -1234,17 +1501,17 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
 
     // Advance default Live Game Time target to the user's next unearned tier once progress syncs.
     useEffect(() => {
-        if (liveTouched || progress.time.current <= 0) return;
+        if (!subtractExisting || liveTouched || progress.time.current <= 0) return;
         const nextAt = progress.time.nextTier?.at ?? Farmer.ETERNAL_HOURS;
         setLiveTarget(String(nextAt));
-    }, [progress.time.current, progress.time.nextTier, liveTouched]);
+    }, [progress.time.current, progress.time.nextTier, liveTouched, subtractExisting]);
 
     // Advance default Stream target to the user's next unearned tier once progress syncs.
     useEffect(() => {
-        if (streamTouched || progress.stream.current <= 0) return;
+        if (!subtractExisting || streamTouched || progress.stream.current <= 0) return;
         const nextAt = progress.stream.nextTier?.at ?? Farmer.ETERNAL_HOURS;
         setStreamTarget(String(nextAt));
-    }, [progress.stream.current, progress.stream.nextTier, streamTouched]);
+    }, [progress.stream.current, progress.stream.nextTier, streamTouched, subtractExisting]);
 
     useEffect(() => {
         if (selectedSourceId === "" || streamSources.loading || streamSources.sources.length === 0) return;
@@ -1273,7 +1540,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
     const liveNeededHours = liveHours == null
         ? null
         : subtractExisting ? Math.max(0, liveHours - progress.time.current) : liveHours;
-    const effectiveConcurrent = liveSelected != null ? 1 : (concurrentCount ?? 1);
+    const effectiveConcurrent = liveSelectedApps.length > 0 ? liveSelectedApps.length : (concurrentCount ?? 1);
 
     const spreadNeededHours = spreadHours == null
         ? null
@@ -1321,6 +1588,8 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
         if (Farmer.enableNoTrackBadgeTracking()) {
             refreshView();
             showToast({ text: "Enabled badge tracking in NoTrack. Reload Discord to apply.", variant: "success" });
+        } else {
+            showToast({ text: "Could not update NoTrack settings automatically. Open Plugins › NoTrack manually.", variant: "critical" });
         }
     }
 
@@ -1328,6 +1597,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
         void Farmer.enableGameActivitySharing().then(ok => {
             refreshView();
             if (ok) showToast({ text: "Enabled Discord activity sharing.", variant: "success" });
+            else showToast({ text: "Could not enable activity sharing. Turn it on under Activity Privacy.", variant: "critical" });
         });
     }
 
@@ -1335,6 +1605,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
         void Farmer.setVisibleOnlineStatus().then(ok => {
             refreshView();
             if (ok) showToast({ text: "Switched Discord status to Online.", variant: "success" });
+            else showToast({ text: "Could not change Discord status. Switch off Invisible manually.", variant: "critical" });
         });
     }
 
@@ -1354,11 +1625,11 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
     const spreadAlreadyMet = spreadNeededHours != null && spreadNeededHours * 3_600_000 < 60_000;
     const varietyAlreadyMet = varietyNeeded != null && varietyNeeded <= 0;
     const streamAlreadyMet = streamNeeded != null && streamNeeded * 3_600_000 < 30_000;
-    const allAlreadyMet = allMissingHours < 1 && allMissingGames <= 0 && allMissingStream < 0.1;
+    const allAlreadyMet = allMissingHours * 3_600_000 < 60_000 && allMissingGames <= 0 && allMissingStream * 3_600_000 < 30_000;
 
     const liveBlocker = noTrackState !== "ok"
         ? "Enable badge tracking in NoTrack above"
-        : (liveSelected == null && apps == null ? "Loading game catalog..." : null);
+        : (liveSelectedApps.length === 0 && apps == null ? "Loading game catalog..." : null);
 
     const streamBlocker = voice.problem != null
         ? voice.problem
@@ -1391,8 +1662,8 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                 </div>
             )}
 
-            {busy && <LiveCard status={status} />}
-            {!busy && <DoneCard message={status.finishedMessage} error={status.finishedMessage == null ? status.lastError : null} />}
+            {status.mode !== "IDLE" && <LiveCard status={status} />}
+            {status.mode === "IDLE" && <DoneCard message={status.finishedMessage} error={status.finishedMessage == null ? status.lastError : null} />}
 
             {catalogueError != null && (
                 <div className={cl("callout", "callout-danger", "callout-row")}>
@@ -1408,9 +1679,9 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                     key="time"
                     intro={
                         timeStrategy === "live"
-                            ? "Shows a Windows game as running in Discord so real playtime counts while the app stays open."
+                            ? "Shows up to 5 Windows games as running in Discord so real playtime counts at 1x real-time while the app stays open."
                             : timeStrategy === "spread"
-                                ? "Sends 2-hour play sessions across unused Windows games."
+                                ? `Sends ${perGame ?? Farmer.DEFAULT_HOURS_PER_GAME}-hour play sessions across unused Windows games.`
                                 : "Logs sessions on one game. Discord caps single-game credit at about 24 hours per day."
                     }
                     action={
@@ -1423,19 +1694,19 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                         : liveBlocker != null
                                             ? liveBlocker
                                             : liveNeededHours != null
-                                                ? `${formatCount(liveNeededHours)}h remaining · ${formatDuration((liveNeededHours * 3_600) / effectiveConcurrent)}`
+                                                ? `${formatCount(liveNeededHours)}h remaining · ${formatDuration(liveNeededHours * 3_600)}`
                                                 : null
                                 }
                                 disabled={
                                     busy
-                                    || (liveSelected == null && apps == null)
+                                    || (liveSelectedApps.length === 0 && apps == null)
                                     || liveHours == null
-                                    || (liveSelected == null && concurrentCount == null)
+                                    || (liveSelectedApps.length === 0 && concurrentCount == null)
                                     || noTrackState !== "ok"
                                     || liveAlreadyMet
                                 }
                                 onClick={() => void Farmer.startLiveGameTime(apps ?? [], liveHours!, {
-                                    specificApp: liveSelected,
+                                    specificApps: liveSelectedApps.length > 0 ? liveSelectedApps : undefined,
                                     concurrentGames: effectiveConcurrent,
                                     subtractExisting
                                 })}
@@ -1456,7 +1727,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                         ) : (
                             <StartButton
                                 label={selected == null ? "Pick a game" : `Start ${selected.name}`}
-                                eta={singleBatches != null ? `+${singleHours}h · ${formatDuration(singleBatches * SECONDS_PER_BATCH)}` : null}
+                                eta={singleBatches != null && singleHours != null ? `+${singleHours.toLocaleString()}h · ${formatDuration(singleBatches * SECONDS_PER_BATCH)}` : null}
                                 disabled={busy || selected == null || singleHours == null || chunk == null}
                                 onClick={() => void Farmer.startSingleGameTime(selected!, singleHours!, chunk!, false)}
                             />
@@ -1520,13 +1791,14 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                 disabled={busy}
                                 onChange={setGoalMode}
                             />
-                            <GamePicker
+                            <MultiGamePicker
                                 apps={apps}
                                 error={catalogueError}
-                                selected={liveSelected}
-                                onSelect={setLiveSelected}
+                                selected={liveSelectedApps}
+                                max={Farmer.MAX_CONCURRENT_LIVE_GAMES}
+                                onChange={setLiveSelectedApps}
                                 disabled={busy}
-                                emptyPlaceholder="Auto-pick games (or search to pin one)"
+                                emptyPlaceholder="Auto-pick games (or search to pin up to 5)"
                             />
                             <div className={cl("row")}>
                                 <Field
@@ -1538,17 +1810,21 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                         setLiveTouched(true);
                                         setLiveTarget(val);
                                     }}
-                                    hint="Saves progress across restarts"
+                                    hint="Saves progress across restarts (1x real-time)"
                                     error={liveHours == null ? `Use 0.1 to ${Farmer.MAX_TARGET_HOURS.toLocaleString()}` : null}
                                 />
                                 <Field
                                     label="Concurrent games"
                                     suffix="games"
-                                    value={liveSelected != null ? "1" : liveConcurrent}
-                                    disabled={busy || liveSelected != null}
+                                    value={liveSelectedApps.length > 0 ? String(liveSelectedApps.length) : liveConcurrent}
+                                    disabled={busy || liveSelectedApps.length > 0}
                                     onChange={setLiveConcurrent}
-                                    hint={liveSelected != null ? "Pinned to 1 for a single game" : "1 is normal, up to 5 at once"}
-                                    error={liveSelected == null && concurrentCount == null ? `Whole number, 1 to ${Farmer.MAX_CONCURRENT_LIVE_GAMES}` : null}
+                                    hint={
+                                        liveSelectedApps.length > 0
+                                            ? `Pinned to ${liveSelectedApps.length} selected ${liveSelectedApps.length === 1 ? "game" : "games"} (1x Game Time)`
+                                            : "1 is normal; 2–5 show multiple games (Discord counts 1x real-time)"
+                                    }
+                                    error={liveSelectedApps.length === 0 && concurrentCount == null ? `Whole number, 1 to ${Farmer.MAX_CONCURRENT_LIVE_GAMES}` : null}
                                 />
                             </div>
                         </>
@@ -1606,7 +1882,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                             )}
                             {singleHours != null && singleHours > 24 && (
                                 <div className={cl("callout", "callout-warn")}>
-                                    Discord discards extra hours past ~24 hours per game per day. Switch to "Live idle" or "Fast burst (Spread)" above for higher milestones.
+                                    Discord discards extra hours past ~24 hours per game per day. Switch to "Live idle" above for real-time milestones.
                                 </div>
                             )}
                             <div className={cl("row")}>
@@ -1744,6 +2020,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                 checkpoint,
                                 subtractExisting,
                                 idleGameWhileStreaming: idleWithStream,
+                                specificGame: idleWithStream ? streamCoGame : null,
                                 apps: apps ?? undefined
                             })}
                         />
@@ -1768,6 +2045,20 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                         <div className={cl("callout", "callout-warn", "callout-row")}>
                             <span>Reload Discord once so NoTrack's badge tracking change takes effect.</span>
                             <button type="button" className={cl("ghost")} onClick={() => location.reload()}>Reload</button>
+                        </div>
+                    )}
+
+                    {idleWithStream && !gamePrivacy.activitySharingEnabled && (
+                        <div className={cl("callout", "callout-danger", "callout-row")}>
+                            <span>Activity sharing is off under Activity Privacy. Enable it so co-idled Game Time counts while streaming.</span>
+                            <button type="button" className={cl("ghost")} onClick={fixActivitySharing}>Enable sharing</button>
+                        </div>
+                    )}
+
+                    {idleWithStream && gamePrivacy.isInvisible && (
+                        <div className={cl("callout", "callout-warn", "callout-row")}>
+                            <span>Your Discord status is Invisible. Go Online so co-idled Game Time counts while streaming.</span>
+                            <button type="button" className={cl("ghost")} onClick={fixInvisibleStatus}>Go Online</button>
                         </div>
                     )}
 
@@ -1847,6 +2138,17 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                         />
                     </div>
 
+                    {idleWithStream && (
+                        <GamePicker
+                            apps={apps}
+                            error={catalogueError}
+                            selected={streamCoGame}
+                            onSelect={setStreamCoGame}
+                            disabled={busy}
+                            emptyPlaceholder="Auto-pick co-idle game (or search to pin one)"
+                        />
+                    )}
+
                     <div className={cl("alt-box")}>
                         <div className={cl("alt-copy")}>
                             <span className={cl("alt-title")}>Alt viewer auto-watch</span>
@@ -1858,7 +2160,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                             <button
                                 type="button"
                                 className={cl("ghost")}
-                                disabled={busy || voice.problem != null}
+                                disabled={busy || voice.watchProblem != null}
                                 onClick={() => void Farmer.startViewerWatch()}
                             >
                                 Watch this call
@@ -1891,7 +2193,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
             {tab === "all" && (
                 <Panel
                     key="all"
-                    intro="Calculates the missing hours and games from your current progress, completes Variety and queues Game Time sessions first, then transitions into live Streaming or Live Game Time."
+                    intro="Calculates the missing games and hours from your current progress, finishes Game Variety first (~4 seconds), then transitions into Go Live + Live Game Time (if in a voice channel) or Live Game Time."
                     action={
                         <StartButton
                             label={allAlreadyMet ? "All three reached" : "Start all three"}
@@ -1900,9 +2202,11 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                     ? "Max tier reached on each track"
                                     : allBatches > 0
                                         ? `Step 1 takes ${formatDuration(allBatches * SECONDS_PER_BATCH)}`
-                                        : "Step 1 done · starts live session"
+                                        : noTrackState !== "ok"
+                                            ? "Enable badge tracking in NoTrack above"
+                                            : "Step 1 done · starts live session"
                             }
-                            disabled={busy || apps == null || allAlreadyMet}
+                            disabled={busy || apps == null || allAlreadyMet || (allMissingGames <= 0 && noTrackState !== "ok")}
                             onClick={() => void Farmer.maxAll(apps!, {
                                 sourceId: selectedSourceId || undefined,
                                 lowPower,
@@ -1911,6 +2215,34 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                         />
                     }
                 >
+                    {noTrackState === "disabled_in_settings" && (
+                        <div className={cl("callout", "callout-danger", "callout-row")}>
+                            <span>NoTrack has badge tracking off, blocking live Game Time and Streaming heartbeats.</span>
+                            <button type="button" className={cl("ghost")} onClick={fixNoTrack}>Enable in NoTrack</button>
+                        </div>
+                    )}
+
+                    {noTrackState === "needs_restart" && (
+                        <div className={cl("callout", "callout-warn", "callout-row")}>
+                            <span>Reload Discord once so NoTrack's badge tracking change takes effect.</span>
+                            <button type="button" className={cl("ghost")} onClick={() => location.reload()}>Reload</button>
+                        </div>
+                    )}
+
+                    {allMissingHours > 0 && !gamePrivacy.activitySharingEnabled && (
+                        <div className={cl("callout", "callout-danger", "callout-row")}>
+                            <span>Activity sharing is off under Activity Privacy. Enable it so Game Time counts during Step 2.</span>
+                            <button type="button" className={cl("ghost")} onClick={fixActivitySharing}>Enable sharing</button>
+                        </div>
+                    )}
+
+                    {allMissingHours > 0 && gamePrivacy.isInvisible && (
+                        <div className={cl("callout", "callout-warn", "callout-row")}>
+                            <span>Your Discord status is Invisible. Go Online so Game Time counts during Step 2.</span>
+                            <button type="button" className={cl("ghost")} onClick={fixInvisibleStatus}>Go Online</button>
+                        </div>
+                    )}
+
                     <ol className={cl("flow")}>
                         <li className={cl("flow-step")}>
                             <span className={cl("flow-name")}>Game Variety</span>

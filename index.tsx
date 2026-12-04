@@ -104,7 +104,7 @@ function HeaderBadgeButton() {
                     role="button"
                     tabIndex={0}
                     aria-label={label}
-                    aria-expanded={busy}
+                    aria-haspopup="dialog"
                 >
                     <BadgeIcon width={18} height={18} />
                 </Clickable>
@@ -137,9 +137,20 @@ export default definePlugin({
     flux: {
         LOGIN_SUCCESS() {
             handleAccountSwitch();
-            onClientConnected();
+            if (!enabled) return;
+            if (UserStore?.getCurrentUser?.() != null) {
+                onClientConnected();
+                return;
+            }
+            detachConnectionWaiter();
+            pendingConnectionHandler = () => {
+                detachConnectionWaiter();
+                onClientConnected();
+            };
+            FluxDispatcher.subscribe("CONNECTION_OPEN", pendingConnectionHandler);
         },
         LOGOUT() {
+            detachConnectionWaiter();
             handleAccountSwitch();
         }
     },

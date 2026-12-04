@@ -18,14 +18,17 @@ Read this page before opening an issue or DMing for help. Almost every question 
 
 ## What works right now
 
-Discord updates its badge backend often. Current status as of late November 2026:
+Discord updates its badge backend often. Current status as of December 2026:
 
 | Badge | Works? | Speed | Method |
 | --- | --- | --- | --- |
-| **Game Variety** (100 games) | Yes | ~4 seconds | Claims unused Windows games via `/science`. |
-| **Game Time** (5,000 hrs) | Yes | Real time | **Live idle** broadcasts live `Playing` presence (`LOCAL_ACTIVITY_UPDATE` + `RUNNING_GAMES_CHANGE`) and 5-minute heartbeats. Discord patched instant `/science` Game Time in Nov 2026. |
-| **Streaming** (5,000 hrs) | Yes | Real time | **Go live** in a voice channel with an alt watching. Discord checks live media servers, so nothing skips real time. |
-| **Account Age / Nitro** | No | N/A | Stored server-side. Any tool claiming to spoof Account Age is fake. |
+| **Game Variety** (100 games) | Yes | ~4 seconds | Claims unused Windows games via `/science` (chronological `launch_game` + heartbeats). Live Idle rotation also counts unique games organically. |
+| **Game Time** (5,000 hrs) | Yes | 1x real time | **Live idle** broadcasts live `Playing` presence (`LOCAL_ACTIVITY_UPDATE` + `RUNNING_GAMES_CHANGE`) and 5-minute real-time heartbeats (0% CPU). Supports pinning up to **5 custom games** or auto-rotating. |
+| **Streaming** (5,000 hrs) | Yes | 1x real time | **Go live** in a voice channel with an alt watching (480p / 15 FPS low-power + 2-hour checkpoints). Discord verifies against live media servers. |
+| **Dual-Track (Streaming + Game Time)** | Yes | 1x real time (2 badges at once) | Enable **Also idle a game while live** in the Streaming tab (or run **All three** in a voice channel) to earn **Streaming** and **Game Time** simultaneously on the same clock. |
+| **Instant `/science` Game Time** | Patched | N/A | Discord patched backdated `/science` Game Time bursts in Nov 2026. **Fast spread** / **Single game** remain for testing and Variety only. |
+| **5x Concurrent Game Multiplication** | Patched / Deduped | 1x real time | Discord deduplicates overlapping game sessions to **1x wall-clock time** (5 games for 16h = ~16h Game Time, not 80h). Running 2–5 games still displays multiple titles and counts toward Variety. |
+| **Account Age / Nitro** | No | N/A | Stored server-side from account creation / billing. Any tool claiming to spoof Account Age is fake. |
 
 > [!IMPORTANT]
 > Discord does **not** update profile badges right away. Expect a **24 to 48 hour** delay after farming before your profile badge tier changes.
@@ -115,10 +118,10 @@ Opening BadgeFarmer reads three sources so runs start from your real progress in
 
 ### 1. Game Time
 
-- **Live idle (use this one)**: shows a verified Windows game as running on your Discord profile without installing or running any `.exe` files (0% CPU). Works on Windows, Linux, macOS, Vesktop, and Equibop by broadcasting Gateway `Playing` presence (`LOCAL_ACTIVITY_UPDATE` + `RUNNING_GAMES_CHANGE`) and 5-minute real-time heartbeats.
-  - Leave the search box blank to auto-pick unused Windows games and rotate every 12 hours, or search for a specific game to pin it.
-  - **Concurrent games**: `1` is normal; you can run up to `5` at once.
-  - While running, the live card shows how many heartbeats have gone through.
+- **Live idle (use this one)**: shows up to 5 verified Windows games as running on your Discord profile without installing or running any `.exe` files (0% CPU). Works on Windows, Linux, macOS, Vesktop, and Equibop by broadcasting Gateway `Playing` presence (`LOCAL_ACTIVITY_UPDATE` + `RUNNING_GAMES_CHANGE`) and 5-minute real-time heartbeats per game.
+  - Leave the search box blank to auto-pick unused Windows games and rotate every 12 hours, or **search and pin up to 5 custom games** yourself (displayed as removable chips).
+  - **Concurrent games (1–5)**: `1` is normal; you can show up to `5` games at once (either auto-picked or custom-pinned). Note that Discord deduplicates overlapping playtime to **1x wall-clock time** — running 5 games at once does not multiply Game Time hours, though every active slot sends heartbeats and counts toward Game Variety.
+  - While running, the live card shows how many heartbeats have gone through and the accurate 1x ETA.
 - **Fast spread / Single game**: kept for testing, but Discord patched instant `/science` Game Time in Nov 2026 so these usually only move Game Variety now. Use **Live idle** for Game Time.
 
 ### 2. Game Variety
@@ -134,10 +137,10 @@ Discord verifies Streaming hours against live voice/media servers and requires a
 1. Join a normal voice channel in a private server (Stage channels do not work).
 2. Under **Capture source**, pick a **single blank window** (like Notepad) instead of `Main screen` so you do not share your desktop.
 3. Keep **Low-power 480p / 15 FPS** on (cuts GPU and upload load, then restores your normal quality on Stop or close).
-4. Optional: turn on **2-hour checkpoints** to restart Go Live every 2 hours (avoids Discord's continuous stream cutoff) and **Also idle a game while live** so the same overnight hours count toward both **Game Time** and **Streaming**.
+4. Optional: turn on **2-hour checkpoints** to restart Go Live every 2 hours (avoids Discord's continuous stream cutoff; only checkpoints while a viewer is watching) and **Also idle a game while live** (with an optional custom game picker) so the same overnight hours count toward both **Game Time** and **Streaming** at once.
 5. Click **Go live**.
 6. Join the same voice channel on an **alt account** and watch your stream.
-   - If your alt runs Equicord/Vencord with BadgeFarmer, click **Watch this call** on the alt.
+   - If your alt runs Equicord/Vencord with BadgeFarmer, click **Watch this call** on the alt (works even if the alt lacks Go Live permission in that channel).
    - If your alt is in a normal browser tab, click **Copy alt script** on your main, open DevTools (`Ctrl+Shift+I` › Console) on the alt tab, and paste it. It auto-joins your stream and keeps it unpaused 24/7 even in background tabs and across 2-hour checkpoints.
 
 > [!WARNING]
@@ -145,9 +148,12 @@ Discord verifies Streaming hours against live voice/media servers and requires a
 
 ### 4. All three
 
-Runs **Game Variety** first (~4 seconds to finish Universalist), then starts **Go Live + Live Game Time** together if you are in a voice channel, or **Live Game Time** if you are not in a voice channel.
+Runs **Game Variety** first (~4 seconds to finish Universalist), then starts **Go Live + Live Game Time** together if you are in a voice channel (and automatically continues into **Live Game Time** if Streaming finishes first), or starts **Live Game Time** if you are not in a voice channel.
 
 ## Troubleshooting
+
+**I ran 5 concurrent games for 16 hours, BadgeFarmer showed 80 hours, and Discord only counted ~16 hours.**
+Discord deduplicates overlapping game sessions to **1x wall-clock time** (you can only earn 1 hour of Game Time per real hour, regardless of how many games are open). Older versions of BadgeFarmer multiplied the local counter by the number of concurrent games. Update to the latest version: BadgeFarmer now tracks accurate **1x wall-clock time**, sends per-game heartbeats for all active slots, and lets you **pick up to 5 custom games** yourself. If your local counter was inflated by an older version, click **Set baseline › Reset local cache** and then **Sync profile**.
 
 **My Game Variety went up (e.g. 100+ or 400+ games) but Game Time is still 0 hours.**
 You ran **Fast spread** or an older version of the plugin. Discord patched instant `/science` Game Time in November 2026. Update to the latest version and use **Live idle** under the **Game Time** tab with Activity Sharing on and your status not set to Invisible.
@@ -197,16 +203,17 @@ Click any segment on the tier bar in the dashboard to set your target to that ti
 If you do not use Equicord or Vencord, open Discord in a desktop browser or client, press `Ctrl+Shift+I` › **Console**, and paste [console.js](console.js):
 
 ```js
-BadgeFarmer.progress();                 // Show current tiers, hours, and remaining milestones
-BadgeFarmer.liveTime(20);               // Live real-time Game Time idler (auto-rotates games)
-BadgeFarmer.liveTime(20, "Dota 2");     // Live real-time Game Time pinned to one game
-BadgeFarmer.variety(5, 100);            // Claim remaining unique Windows games up to 100
-BadgeFarmer.stream(20);                 // Resume low-power Go Live farm up to 20h
-BadgeFarmer.watch();                    // Run on your alt to auto-watch and stay unpaused 24/7
-BadgeFarmer.maxAll();                   // Finish Variety, then start Live Game Time
-BadgeFarmer.setBaseline({ time: 640 }); // Optional manual baseline override
-BadgeFarmer.resetProgress();            // Clear local progress cache
-BadgeFarmer.stop();                     // Stop active run, clear presence, restore stream settings
+BadgeFarmer.progress();                            // Show current tiers, hours, and remaining milestones
+BadgeFarmer.liveTime(20);                          // Live real-time Game Time idler (auto-rotates games, 1x wall-clock)
+BadgeFarmer.liveTime(20, "Dota 2");                // Live real-time Game Time pinned to one game
+BadgeFarmer.liveTime(20, ["Dota 2", "Rust"]);      // Live real-time Game Time pinned to up to 5 custom games
+BadgeFarmer.variety(5, 100);                       // Claim remaining unique Windows games up to 100 (~4s)
+BadgeFarmer.stream(20);                            // Resume low-power Go Live farm up to 20h
+BadgeFarmer.watch();                               // Run on your alt to auto-watch and stay unpaused 24/7
+BadgeFarmer.maxAll();                              // Finish Variety, then start Live Game Time
+BadgeFarmer.setBaseline({ time: 640 });            // Optional manual baseline override
+BadgeFarmer.resetProgress();                       // Clear local progress cache
+BadgeFarmer.stop();                                // Stop active run, clear presence, restore stream settings
 ```
 
 ## Project layout
