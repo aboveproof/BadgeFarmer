@@ -14,7 +14,7 @@
 
 ---
 
-Read this page before opening an issue or DMing for help. Almost every question people ask is answered below.
+Read this page before opening an issue or DMing for help. You will find answers to common questions below.
 
 ## What works right now
 
@@ -22,10 +22,10 @@ Discord updates its badge backend often. Current status as of December 2026:
 
 | Badge | Works? | Speed | Method |
 | --- | --- | --- | --- |
-| **Game Variety** (100 games) | Yes | ~4 seconds | Claims unused Windows games via `/science` (chronological `launch_game` + heartbeats). Live Idle rotation also counts unique games organically. |
+| **Game Variety** (100 games) | Yes | ~4 seconds | Claims unused Windows games via `/science` (chronological `launch_game` + heartbeats). Live Idle rotation counts unique games too. |
 | **Game Time** (5,000 hrs) | Yes | 1x real time | **Live idle** broadcasts live `Playing` presence (`LOCAL_ACTIVITY_UPDATE` + `RUNNING_GAMES_CHANGE`) and 5-minute real-time heartbeats (0% CPU). Supports pinning up to **5 custom games** or auto-rotating. |
 | **Streaming** (5,000 hrs) | Yes | 1x real time | **Go live** in a voice channel with an alt watching (480p / 15 FPS low-power + 2-hour checkpoints). Discord verifies against live media servers. |
-| **Dual-Track (Streaming + Game Time)** | Yes | 1x real time (2 badges at once) | Enable **Also idle a game while live** in the Streaming tab (or run **All three** in a voice channel) to earn **Streaming** and **Game Time** simultaneously on the same clock. |
+| **Dual-Track (Streaming + Game Time)** | Yes | 1x real time (2 badges at once) | Enable **Also idle a game while live** in the Streaming tab (or run **All three** in a voice channel) to earn **Streaming** and **Game Time** on the same clock. |
 | **Instant `/science` Game Time** | Patched | N/A | Discord patched backdated `/science` Game Time bursts in Nov 2026. **Fast spread** / **Single game** remain for testing and Variety only. |
 | **5x Concurrent Game Multiplication** | Patched / Deduped | 1x real time | Discord deduplicates overlapping game sessions to **1x wall-clock time** (5 games for 16h = ~16h Game Time, not 80h). Running 2–5 games still displays multiple titles and counts toward Variety. |
 | **Account Age / Nitro** | No | N/A | Stored server-side from account creation / billing. Any tool claiming to spoof Account Age is fake. |
@@ -50,7 +50,7 @@ cd ../..
 pnpm build
 ```
 
-Then inject into Discord if this is your first build (`pnpm inject`), restart Discord completely (quit from the system tray, not just closing the window), and enable **BadgeFarmer** under **User Settings › Plugins**.
+Then inject into Discord if this is your first build (`pnpm inject`), quit Discord from the system tray (closing the window leaves it running), reopen it, and enable **BadgeFarmer** under **User Settings › Plugins**.
 
 ### Opening the dashboard
 
@@ -74,7 +74,7 @@ Quit Discord from the system tray and reopen it.
 
 ### Clean delete and reinstall
 
-If `git pull` errors out or you installed an old copy manually:
+If `git pull` errors out or you installed an old copy by hand:
 
 ```bash
 # Windows (PowerShell)
@@ -120,9 +120,9 @@ Opening BadgeFarmer reads three sources so runs start from your real progress in
 
 - **Live idle (use this one)**: shows up to 5 verified Windows games as running on your Discord profile without installing or running any `.exe` files (0% CPU). Works on Windows, Linux, macOS, Vesktop, and Equibop by broadcasting Gateway `Playing` presence (`LOCAL_ACTIVITY_UPDATE` + `RUNNING_GAMES_CHANGE`) and 5-minute real-time heartbeats per game.
   - Leave the search box blank to auto-pick unused Windows games and rotate every 12 hours, or **search and pin up to 5 custom games** yourself (displayed as removable chips).
-  - **Concurrent games (1–5)**: `1` is normal; you can show up to `5` games at once (either auto-picked or custom-pinned). Note that Discord deduplicates overlapping playtime to **1x wall-clock time** — running 5 games at once does not multiply Game Time hours, though every active slot sends heartbeats and counts toward Game Variety.
+  - **Concurrent games (1–5)**: `1` is normal; you can show up to `5` games at once (either auto-picked or custom-pinned). Discord deduplicates overlapping playtime to **1x wall-clock time**. Running 5 games at once does not multiply Game Time hours, though each active slot sends heartbeats and counts toward Game Variety.
   - While running, the live card shows how many heartbeats have gone through and the accurate 1x ETA.
-- **Fast spread / Single game**: kept for testing, but Discord patched instant `/science` Game Time in Nov 2026 so these usually only move Game Variety now. Use **Live idle** for Game Time.
+- **Fast spread / Single game**: kept for testing, but Discord patched instant `/science` Game Time in Nov 2026 so these move Game Variety at most. Use **Live idle** for Game Time.
 
 ### 2. Game Variety
 
@@ -148,7 +148,7 @@ Discord verifies Streaming hours against live voice/media servers and requires a
 
 ### 4. All three
 
-Runs **Game Variety** first (~4 seconds to finish Universalist), then starts **Go Live + Live Game Time** together if you are in a voice channel (and automatically continues into **Live Game Time** if Streaming finishes first), or starts **Live Game Time** if you are not in a voice channel.
+Runs **Game Variety** first (~4 seconds to finish Universalist), then starts **Go Live + Live Game Time** together if you are in a voice channel (and continues into **Live Game Time** if Streaming finishes first), or starts **Live Game Time** if you are not in a voice channel.
 
 ## Troubleshooting
 
@@ -176,7 +176,7 @@ Update BadgeFarmer (`git pull` + `pnpm build` + full restart). Older builds had 
 You are on an outdated commit. Update BadgeFarmer (`git pull` + `pnpm build`). Current `main` builds clean on both Vencord and Equicord.
 
 **My stream pauses or stops counting while minimized / overnight.**
-Make sure your alt is actually watching (not just sitting in the voice channel) and running **Watch this call** or the **Copy alt script** snippet. Also keep your PC from going to sleep (Windows **Power & sleep -> Never**).
+Make sure your alt watches the stream rather than sitting idle in the voice channel, and runs **Watch this call** or the **Copy alt script** snippet. Keep your PC from going to sleep (Windows **Power & sleep -> Never**).
 
 **Will this get my account banned?**
 Client mods and activity spoofing break Discord's Terms of Service. Use at your own risk, and test on an alt account if you do not want any risk on your main.
@@ -230,7 +230,9 @@ BadgeFarmer.stop();                                // Stop active run, clear pre
 
 ## Need help?
 
-Check [Troubleshooting](#troubleshooting) above first. If something is still broken, open an issue on [GitHub](https://github.com/aboveproof/BadgeFarmer/issues) with your OS, client (Equicord or Vencord), and a screenshot, or DM `@wkcp` on Discord.
+Check [Troubleshooting](#troubleshooting) before reaching out. If you run into a bug, open an issue on [GitHub](https://github.com/aboveproof/BadgeFarmer/issues) with your OS, client (Equicord or Vencord), and a screenshot.
+
+If you add `@wkcp` on Discord, state your question or what you need in your first message. Include your OS, client, and a screenshot so I can answer in one reply.
 
 ## License
 
