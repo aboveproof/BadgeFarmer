@@ -27,6 +27,7 @@ import {
     subscribe,
     syncAccountProgress
 } from "./farmer";
+import { setTurkish } from "./language";
 import { BadgeFarmerDashboard, BadgeIcon, closeBadgeFarmerModal, openBadgeFarmerModal } from "./ui";
 
 const logger = new Logger("BadgeFarmer");
@@ -40,6 +41,12 @@ function handleBeforeUnload(): void {
 }
 
 const settings = definePluginSettings({
+    turkish: {
+        type: OptionType.BOOLEAN,
+        description: "Türkçe panel / Turkish dashboard",
+        default: false,
+        onChange: setTurkish
+    },
     dashboard: {
         type: OptionType.COMPONENT,
         description: "Badge Farmer dashboard",
@@ -165,6 +172,7 @@ export default definePlugin({
 
     start() {
         enabled = true;
+        setTurkish(settings.store.turkish);
         setShowSpoofedPresence(settings.store.showSpoofedPresence !== false);
         window.addEventListener("beforeunload", handleBeforeUnload);
 

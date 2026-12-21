@@ -48,7 +48,9 @@ import type {
     VoiceReadiness
 } from "./farmer";
 import * as Farmer from "./farmer";
+import { t, watchLanguage } from "./language";
 import { isPersonalizationEnabled } from "./science";
+import { Statistics } from "./statistics";
 
 const cl = classNameFactory("vc-badge-farmer-");
 
@@ -282,6 +284,7 @@ function ProgressOverview({
         setBaseTime(progress.time.manualBaseline != null ? String(progress.time.manualBaseline) : "");
         setBaseVariety(progress.variety.manualBaseline != null ? String(progress.variety.manualBaseline) : "");
         setBaseStream(progress.stream.manualBaseline != null ? String(progress.stream.manualBaseline) : "");
+        setConfirmReset(false);
         setEditing(prev => !prev);
     }
 
@@ -299,45 +302,48 @@ function ProgressOverview({
         })
             .then(ok => {
                 if (!ok) {
-                    showToast({ text: "Log in to Discord before saving baselines.", variant: "critical" });
+                    showToast({ text: t("Log in to Discord before saving baselines.", "Başlangıç değerlerini kaydetmek için Discord’a giriş yap."), variant: "critical" });
                     return;
                 }
                 setEditing(false);
-                showToast({ text: "Saved your starting progress baseline.", variant: "success" });
+                showToast({ text: t("Saved your starting progress baseline.", "Başlangıç değerleri kaydedildi."), variant: "success" });
             })
             .catch(() => {
-                showToast({ text: "Could not save progress baseline.", variant: "critical" });
+                showToast({ text: t("Could not save progress baseline.", "Başlangıç değerleri kaydedilemedi."), variant: "critical" });
             });
     }
 
+    const [confirmReset, setConfirmReset] = useState(false);
     function resetCache() {
+        if (!confirmReset) return setConfirmReset(true);
+        setConfirmReset(false);
         void Farmer.resetLocalProgressCache()
             .then(ok => {
                 if (!ok) {
-                    showToast({ text: "Log in to Discord before resetting cache.", variant: "critical" });
+                    showToast({ text: t("Log in to Discord before resetting cache.", "Kaydı sıfırlamak için Discord’a giriş yap."), variant: "critical" });
                     return;
                 }
                 setBaseTime("");
                 setBaseVariety("");
                 setBaseStream("");
                 setEditing(false);
-                showToast({ text: "Cleared local BadgeFarmer progress cache.", variant: "success" });
+                showToast({ text: t("Cleared local BadgeFarmer progress cache.", "Yerel ilerleme kaydı temizlendi."), variant: "success" });
             })
             .catch(() => {
-                showToast({ text: "Could not clear progress cache.", variant: "critical" });
+                showToast({ text: t("Could not clear progress cache.", "İlerleme kaydı temizlenemedi."), variant: "critical" });
             });
     }
 
     const cards: Array<{ tab: Tab; title: string; singular: string; plural: string; data: TrackProgress; maxAt: number; }> = [
-        { tab: "time", title: "Game Time", singular: "hr", plural: "hrs", data: progress.time, maxAt: Farmer.ETERNAL_HOURS },
-        { tab: "variety", title: "Variety", singular: "game", plural: "games", data: progress.variety, maxAt: Farmer.UNIVERSALIST_GAMES },
-        { tab: "stream", title: "Streaming", singular: "hr", plural: "hrs", data: progress.stream, maxAt: Farmer.ETERNAL_HOURS }
+        { tab: "time", title: t("Game Time", "Oyun süresi"), singular: t("hr", "saat"), plural: t("hrs", "saat"), data: progress.time, maxAt: Farmer.ETERNAL_HOURS },
+        { tab: "variety", title: t("Variety", "Çeşitlilik"), singular: t("game", "oyun"), plural: t("games", "oyun"), data: progress.variety, maxAt: Farmer.UNIVERSALIST_GAMES },
+        { tab: "stream", title: t("Streaming", "Yayın"), singular: t("hr", "saat"), plural: t("hrs", "saat"), data: progress.stream, maxAt: Farmer.ETERNAL_HOURS }
     ];
 
     return (
-        <section className={cl("overview")} aria-label="Account badge progress">
+        <section className={cl("overview")} aria-label={t("Account badge progress", "Hesabın rozet ilerlemesi")}>
             <div className={cl("overview-head")}>
-                <span className={cl("overview-title")}>Estimated badge progress</span>
+                <span className={cl("overview-title")}>{t("Estimated badge progress", "Tahmini rozet ilerlemesi")}</span>
                 <div className={cl("overview-actions")}>
                     <button
                         type="button"
@@ -345,7 +351,7 @@ function ProgressOverview({
                         disabled={busy}
                         onClick={openEditor}
                     >
-                        {editing ? "Close" : "Set baseline"}
+                        {editing ? t("Close", "Kapat") : t("Set baseline", "Başlangıç değerleri")}
                     </button>
                     <button
                         type="button"
@@ -353,21 +359,34 @@ function ProgressOverview({
                         disabled={progress.loading}
                         onClick={() => void Farmer.syncAccountProgress(true)}
                     >
-                        {progress.loading ? "Syncing..." : "Sync profile"}
+                        {progress.loading ? t("Syncing...", "Eşitleniyor…") : t("Sync profile", "Profili eşitle")}
                     </button>
                 </div>
+            </div>
+
+            <div className={cl("sync-status")} role="status">
+                <span className={cl({ "sync-error": !progress.loading && progress.syncState === "failed" })}>
+                    {progress.loading ? t("Syncing…", "Eşitleniyor…") : {
+                        idle: t("Profile not checked", "Profil kontrol edilmedi"),
+                        cached: t("Using cached profile", "Önbellekteki profil kullanılıyor"),
+                        success: t("Profile synced", "Profil eşitlendi"),
+                        failed: t("Profile sync failed. Retry with Sync profile.", "Profil eşitlenemedi. Profili eşitle ile tekrar dene.")
+                    }[progress.syncState]}
+                </span>
+                {progress.syncedAt != null && <span>{t("Last successful sync", "Son başarılı eşitleme")} · {new Date(progress.syncedAt).toLocaleString()}</span>}
+                {progress.storageError && <span className={cl("sync-error")}>{t("Local storage error. Progress may be incomplete.", "Yerel kayıt hatası. İlerleme eksik olabilir.")}</span>}
             </div>
 
             <div className={cl("tracks")}>
                 {cards.map(({ tab, title, singular, plural, data, maxAt }) => {
                     const tierLabel = data.currentTier != null
                         ? `${data.currentTier.name} · T${data.currentTier.level}/10`
-                        : "Unranked · T0/10";
+                        : t("Unranked · T0/10", "Seviyesiz · T0/10");
                     const pct = Math.min(100, (data.current / maxAt) * 100);
                     const remaining = Math.round(((data.nextTier?.at ?? maxAt) - data.current) * 10) / 10;
                     const subline = data.nextTier != null
-                        ? `${progressNumber.format(remaining)} ${remaining === 1 ? singular : plural} to ${data.nextTier.name}`
-                        : "Max tier reached";
+                        ? `${progressNumber.format(remaining)} ${remaining === 1 ? singular : plural}${t(" to ", " kaldı · ")}${data.nextTier.name}`
+                        : t("Max tier reached", "Son seviyeye ulaşıldı");
 
                     return (
                         <button
@@ -397,8 +416,8 @@ function ProgressOverview({
                             <div className={cl("track-foot")}>
                                 <span className={cl("track-next")}>{subline}</span>
                                 {data.pendingSync > 0 && (
-                                    <span className={cl("track-pending")} title="Sent by BadgeFarmer and awaiting Discord's 24 to 48 hour badge sync">
-                                        +{progressNumber.format(data.pendingSync)} queued
+                                    <span className={cl("track-pending")} title={t("Sent by BadgeFarmer and awaiting Discord's 24 to 48 hour badge sync", "Discord’un rozet eşitlemesi bekleniyor (24–48 saat)")}>
+                                        +{progressNumber.format(data.pendingSync)} {t("queued", "bekliyor")}
                                     </span>
                                 )}
                             </div>
@@ -408,12 +427,12 @@ function ProgressOverview({
             </div>
 
             <details className={cl("insights")}>
-                <summary>Progress breakdown</summary>
+                <summary>{t("Progress breakdown", "İlerleme ayrıntıları")}</summary>
                 <div className={cl("insights-scroll")}>
-                    <table aria-label="Progress sources by badge">
+                    <table aria-label={t("Progress sources by badge", "Rozetlere göre ilerleme kaynakları")}>
                         <thead>
                             <tr>
-                                <th scope="col">Source</th>
+                                <th scope="col">{t("Source", "Kaynak")}</th>
                                 {cards.map(({ tab, title, plural }) => (
                                     <th key={tab} scope="col">{title} ({plural})</th>
                                 ))}
@@ -421,17 +440,17 @@ function ProgressOverview({
                         </thead>
                         <tbody>
                             <tr>
-                                <th scope="row">Profile tier</th>
+                                <th scope="row">{t("Profile tier", "Profil seviyesi")}</th>
                                 {cards.map(({ tab, data }) => (
                                     <td key={tab}>{data.profileTier?.name ?? "—"}</td>
                                 ))}
                             </tr>
                             {[
-                                { label: "Profile floor", values: cards.map(c => c.data.profileFloor || null) },
-                                { label: "Locally tracked", values: cards.map(c => c.data.trackedTotal) },
-                                { label: "Unique games seen or claimed", values: cards.map(c => c.tab === "variety" ? c.data.clientSeenGames : null) },
-                                { label: "Manual baseline", values: cards.map(c => c.data.manualBaseline) },
-                                { label: "Left to max tier", values: cards.map(c => Math.max(0, c.maxAt - c.data.current)) }
+                                { label: t("Profile floor", "Profil alt sınırı"), values: cards.map(c => c.data.profileFloor || null) },
+                                { label: t("Locally tracked", "Yerel kayıt"), values: cards.map(c => c.data.trackedTotal) },
+                                { label: t("Unique games seen or claimed", "Görülen veya eklenen farklı oyunlar"), values: cards.map(c => c.tab === "variety" ? c.data.clientSeenGames : null) },
+                                { label: t("Manual baseline", "Elle girilen değer"), values: cards.map(c => c.data.manualBaseline) },
+                                { label: t("Left to max tier", "Son seviyeye kalan"), values: cards.map(c => Math.max(0, c.maxAt - c.data.current)) }
                             ].map(({ label, values }) => (
                                 <tr key={label}>
                                     <th scope="row">{label}</th>
@@ -444,43 +463,44 @@ function ProgressOverview({
                     </table>
                 </div>
                 <p>
-                    Each estimate uses the highest available value. Local activity and manual baselines can put it ahead of your profile.
-                    {progress.syncedAt != null && ` Last profile check: ${new Date(progress.syncedAt).toLocaleString()}.`}
+                    {t("Each estimate uses the highest available value. Local activity and manual baselines can put it ahead of your profile.", "Her tahminde en yüksek değer kullanılır. Yerel etkinlik ve elle girilen değerler profilin önüne geçebilir.")}
                 </p>
             </details>
+
+            <Statistics progress={progress} busy={busy || editing} />
 
             {editing && (
                 <div className={cl("baseline-box")}>
                     <p className={cl("baseline-note")}>
-                        BadgeFarmer reads your exact hours and games from Discord's badge directory when available. Enter manual overrides if you played or streamed more before Discord's next sync, or clear the local cache.
+                        {t("BadgeFarmer reads your exact hours and games from Discord's badge directory when available. Enter manual overrides if you played or streamed more before Discord's next sync, or clear the local cache.", "Varsa Discord’un rozet dizinindeki veriler kullanılır. Henüz eşitlenmemiş saat ve oyunları elle girebilir veya yerel kaydı temizleyebilirsin.")}
                     </p>
                     <div className={cl("baseline-grid")}>
                         <Field
-                            label="Game Time floor"
-                            suffix="hrs"
+                            label={t("Game Time floor", "Oyun süresi alt sınırı")}
+                            suffix={t("hrs", "saat")}
                             value={baseTime}
                             disabled={busy}
                             placeholder={String(progress.time.profileFloor)}
                             onChange={setBaseTime}
-                            error={parsedTime.ok ? null : "Invalid hours"}
+                            error={parsedTime.ok ? null : t("Invalid hours", "Geçersiz süre")}
                         />
                         <Field
-                            label="Variety floor"
-                            suffix="games"
+                            label={t("Variety floor", "Oyun sayısı alt sınırı")}
+                            suffix={t("games", "oyun")}
                             value={baseVariety}
                             disabled={busy}
                             placeholder={String(Math.max(progress.variety.profileFloor, progress.variety.clientSeenGames))}
                             onChange={setBaseVariety}
-                            error={parsedVariety.ok ? null : "Whole number"}
+                            error={parsedVariety.ok ? null : t("Whole number", "Tam sayı gir")}
                         />
                         <Field
-                            label="Stream floor"
-                            suffix="hrs"
+                            label={t("Stream floor", "Yayın süresi alt sınırı")}
+                            suffix={t("hrs", "saat")}
                             value={baseStream}
                             disabled={busy}
                             placeholder={String(progress.stream.profileFloor)}
                             onChange={setBaseStream}
-                            error={parsedStream.ok ? null : "Invalid hours"}
+                            error={parsedStream.ok ? null : t("Invalid hours", "Geçersiz süre")}
                         />
                     </div>
                     <div className={cl("baseline-actions")}>
@@ -490,10 +510,10 @@ function ProgressOverview({
                             disabled={busy}
                             onClick={resetCache}
                         >
-                            Reset local cache
+                            {confirmReset ? t("Confirm clearing progress and history", "İlerlemeyi ve geçmişi silmeyi onayla") : t("Reset local cache", "Yerel kaydı sıfırla")}
                         </button>
                         <Button size="small" disabled={busy || !canSave} onClick={saveBaselines}>
-                            Save baseline
+                            {t("Save baseline", "Başlangıç değerlerini kaydet")}
                         </Button>
                     </div>
                 </div>
@@ -513,16 +533,16 @@ function TierMeter({ value, current, tiers, unit, onPick, disabled }: {
     const earnedIdx = reachedTierIndex(current, tiers);
     const targetIdx = value == null ? -1 : reachedTierIndex(value, tiers);
     const label = value == null
-        ? "Invalid target"
+        ? t("Invalid target", "Geçersiz hedef")
         : targetIdx >= 0 ? tiers[targetIdx].name : `Below ${tiers[0].name}`;
 
     return (
         <div className={cl("tiers")}>
-            <div className={cl("tiers-track")} role="group" aria-label="Badge tier presets">
+            <div className={cl("tiers-track")} role="group" aria-label={t("Badge tier presets", "Rozet seviyeleri")}>
                 {tiers.map((tier, index) => {
                     const isEarned = index <= earnedIdx;
                     const isPlanned = !isEarned && index <= targetIdx;
-                    const stateNote = isEarned ? " (already reached)" : "";
+                    const stateNote = isEarned ? t(" (already reached)", " (ulaşıldı)") : "";
                     return (
                         <button
                             key={tier.name}
@@ -744,16 +764,16 @@ function GamePicker({ apps, error, selected, onSelect, disabled, emptyPlaceholde
                     <span className={cl("picked-meta")}>{Farmer.executableFor(selected)}</span>
                 </div>
                 <button type="button" className={cl("ghost")} onClick={() => onSelect(null)} disabled={disabled}>
-                    {emptyPlaceholder != null ? "Auto-rotate" : "Change"}
+                    {emptyPlaceholder != null ? t("Auto-rotate", "Otomatik değiştir") : t("Change", "Değiştir")}
                 </button>
             </div>
         );
     }
 
     const placeholder = error != null
-        ? "Game list unavailable"
+        ? t("Game list unavailable", "Oyun listesi alınamadı")
         : apps == null
-            ? "Loading Discord's game list"
+            ? t("Loading Discord's game list", "Discord oyun listesi yükleniyor")
             : (emptyPlaceholder ?? `Search ${apps.length.toLocaleString()} Windows games`);
 
     return (
@@ -768,7 +788,7 @@ function GamePicker({ apps, error, selected, onSelect, disabled, emptyPlaceholde
                     role="combobox"
                     aria-expanded={showResults}
                     aria-controls={listIdRef.current}
-                    aria-label="Search for a game"
+                    aria-label={t("Search for a game", "Oyun ara")}
                     onFocus={() => setOpen(true)}
                     onChange={event => {
                         setQuery(event.currentTarget.value);
@@ -781,7 +801,7 @@ function GamePicker({ apps, error, selected, onSelect, disabled, emptyPlaceholde
                     <button
                         type="button"
                         className={cl("clear")}
-                        aria-label="Clear search"
+                        aria-label={t("Clear search", "Aramayı temizle")}
                         onClick={() => {
                             setQuery("");
                             setOpen(false);
@@ -812,7 +832,7 @@ function GamePicker({ apps, error, selected, onSelect, disabled, emptyPlaceholde
                 </div>
             )}
             {open && !disabled && query.trim().length >= 2 && results.length === 0 && apps != null && (
-                <span className={cl("field-note")}>No Windows game in Discord's catalog matches that name.</span>
+                <span className={cl("field-note")}>{t("No Windows game in Discord's catalog matches that name.", "Discord kataloğunda eşleşen Windows oyunu yok.")}</span>
             )}
         </div>
     );
@@ -937,9 +957,9 @@ function MultiGamePicker({ apps, error, selected, max, onChange, disabled, empty
     }
 
     const placeholder = error != null
-        ? "Game list unavailable"
+        ? t("Game list unavailable", "Oyun listesi alınamadı")
         : apps == null
-            ? "Loading Discord's game list"
+            ? t("Loading Discord's game list", "Discord oyun listesi yükleniyor")
             : atLimit
                 ? `Maximum ${max} games pinned`
                 : selected.length > 0
@@ -970,7 +990,7 @@ function MultiGamePicker({ apps, error, selected, max, onChange, disabled, empty
                         disabled={disabled}
                         onClick={() => onChange([])}
                     >
-                        Auto-rotate
+                        {t("Auto-rotate", "Otomatik değiştir")}
                     </button>
                 </div>
             )}
@@ -984,7 +1004,7 @@ function MultiGamePicker({ apps, error, selected, max, onChange, disabled, empty
                     role="combobox"
                     aria-expanded={showResults}
                     aria-controls={listIdRef.current}
-                    aria-label="Search to pin up to 5 games"
+                    aria-label={t("Search to pin up to 5 games", "En fazla 5 oyun sabitlemek için ara")}
                     onFocus={() => setOpen(true)}
                     onChange={event => {
                         setQuery(event.currentTarget.value);
@@ -997,7 +1017,7 @@ function MultiGamePicker({ apps, error, selected, max, onChange, disabled, empty
                     <button
                         type="button"
                         className={cl("clear")}
-                        aria-label="Clear search"
+                        aria-label={t("Clear search", "Aramayı temizle")}
                         onClick={() => {
                             setQuery("");
                             setOpen(false);
@@ -1028,7 +1048,7 @@ function MultiGamePicker({ apps, error, selected, max, onChange, disabled, empty
                 </div>
             )}
             {open && !disabled && !atLimit && query.trim().length >= 2 && results.length === 0 && apps != null && (
-                <span className={cl("field-note")}>No Windows game in Discord's catalog matches that name.</span>
+                <span className={cl("field-note")}>{t("No Windows game in Discord's catalog matches that name.", "Discord kataloğunda eşleşen Windows oyunu yok.")}</span>
             )}
         </div>
     );
@@ -1049,8 +1069,8 @@ function liveView(status: FarmerStatus): LiveView {
     if (status.mode === "VIEWER") {
         const active = status.watchingOwner != null;
         return {
-            title: "Viewer Helper",
-            detail: active ? "Keeping incoming stream active and unpaused" : "Standing by for a Go Live stream in this call",
+            title: t("Viewer Helper", "İzleyici yardımcısı"),
+            detail: active ? t("Keeping incoming stream active and unpaused", "Gelen yayın açık tutuluyor") : t("Standing by for a Go Live stream in this call", "Bu aramada yayın bekleniyor"),
             rightNote: null,
             current: 0,
             target: 0,
@@ -1070,7 +1090,7 @@ function liveView(status: FarmerStatus): LiveView {
         ? ` · ${status.liveHeartbeats} ${status.liveHeartbeats === 1 ? "heartbeat" : "heartbeats"}`
         : "";
     const liveGameLabel = game == null
-        ? "Starting game presence"
+        ? t("Starting game presence", "Oyun durumu başlatılıyor")
         : liveExtraCount > 0
             ? `Playing ${game} + ${liveExtraCount} more${liveBeatsSuffix}`
             : `Playing ${game}${liveBeatsSuffix}`;
@@ -1080,8 +1100,8 @@ function liveView(status: FarmerStatus): LiveView {
         : null;
 
     const liveTime: LiveView = {
-        title: "Game Time · Live Idle",
-        detail: status.livePaused ? "Paused · check Activity Privacy above" : liveGameLabel,
+        title: t("Game Time · Live Idle", "Oyun süresi · Canlı"),
+        detail: status.livePaused ? t("Paused · check Activity Privacy above", "Duraklatıldı · Etkinlik gizliliğini kontrol et") : liveGameLabel,
         rightNote: liveRightNote ?? errorNote,
         current: status.hoursCredited,
         target: status.hoursTarget,
@@ -1090,7 +1110,7 @@ function liveView(status: FarmerStatus): LiveView {
     };
 
     const burstDetail = status.gamesTarget > 0 && status.mode !== "VARIETY"
-        ? `${status.gamesCredited}/${status.gamesTarget} batch games · ${game ?? "Starting"}`
+        ? `${status.gamesCredited}/${status.gamesTarget} batch games · ${game ?? t("Starting", "Başlatılıyor")}`
         : game;
 
     const streamRemainingSec = Math.max(0, (status.streamTarget - status.streamHours) * 3_600);
@@ -1099,16 +1119,16 @@ function liveView(status: FarmerStatus): LiveView {
         : null;
 
     const viewersBase = status.streamViewers == null
-        ? "Starting Go Live"
+        ? t("Starting Go Live", "Yayın başlatılıyor")
         : status.streamPaused
-            ? "Paused · waiting for a viewer"
-            : status.streamViewers === 1 ? "1 viewer · unpaused" : `${status.streamViewers} viewers · unpaused`;
+            ? t("Paused · waiting for a viewer", "Duraklatıldı · İzleyici bekleniyor")
+            : status.streamViewers === 1 ? t("1 viewer · unpaused", "1 izleyici · etkin") : `${status.streamViewers} viewers · unpaused`;
     const viewers = game != null && status.streamViewers != null && !status.streamPaused
         ? `${viewersBase} · Playing ${game}`
         : viewersBase;
 
     const time: LiveView = {
-        title: "Game Time · Fast Burst",
+        title: t("Game Time · Fast Burst", "Oyun süresi · Hızlı"),
         detail: burstDetail,
         rightNote: errorNote,
         current: status.hoursCredited,
@@ -1117,7 +1137,7 @@ function liveView(status: FarmerStatus): LiveView {
         paused: false
     };
     const variety: LiveView = {
-        title: "Variety",
+        title: t("Variety", "Çeşitlilik"),
         detail: game,
         rightNote: errorNote,
         current: status.gamesCredited,
@@ -1126,7 +1146,7 @@ function liveView(status: FarmerStatus): LiveView {
         paused: false
     };
     const stream: LiveView = {
-        title: "Streaming",
+        title: t("Streaming", "Yayın"),
         detail: viewers,
         rightNote: streamRightNote ?? errorNote,
         current: status.streamHours,
@@ -1142,12 +1162,12 @@ function liveView(status: FarmerStatus): LiveView {
         case "STREAM": return stream;
         default: {
             if (status.phase === "STREAM" || status.streamTarget > 0) {
-                return { ...stream, title: "Step 2 of 2 · Streaming" };
+                return { ...stream, title: t("Step 2 of 2 · Streaming", "2/2 · Yayın") };
             }
             if (status.phase === "LIVE_TIME" || status.hoursTarget > 0) {
-                return { ...liveTime, title: "Step 2 of 2 · Live Game Time" };
+                return { ...liveTime, title: t("Step 2 of 2 · Live Game Time", "2/2 · Canlı oyun süresi") };
             }
-            return { ...variety, title: "Step 1 of 2 · Game Variety" };
+            return { ...variety, title: t("Step 1 of 2 · Game Variety", "1/2 · Oyun çeşitliliği") };
         }
     }
 }
@@ -1166,13 +1186,13 @@ function LiveCard({ status }: { status: FarmerStatus; }) {
                     <span className={cl("pulse", { "pulse-paused": view.paused })} />
                     <span>{view.title}</span>
                 </div>
-                <Button variant="dangerSecondary" size="small" onClick={Farmer.stop}>Stop</Button>
+                <Button variant="dangerSecondary" size="small" onClick={Farmer.stop}>{t("Stop", "Durdur")}</Button>
             </div>
 
             {view.viewerMode ? (
                 <div className={cl("live-figure")}>
                     <span className={cl("live-status-text")}>
-                        {status.watchingOwner != null ? "Watching live" : "Waiting for stream"}
+                        {status.watchingOwner != null ? t("Watching live", "Canlı izleniyor") : t("Waiting for stream", "Yayın bekleniyor")}
                     </span>
                 </div>
             ) : (
@@ -1190,7 +1210,7 @@ function LiveCard({ status }: { status: FarmerStatus; }) {
             )}
 
             <div className={cl("live-foot")}>
-                <span className={cl("live-detail")}>{view.detail ?? "Starting"}</span>
+                <span className={cl("live-detail")}>{view.detail ?? t("Starting", "Başlatılıyor")}</span>
                 {view.rightNote != null && <span className={cl("live-detail", "live-right-note")}>{view.rightNote}</span>}
             </div>
 
@@ -1207,7 +1227,7 @@ function DoneCard({ message, error }: { message: string | null; error: string | 
         <section className={cl("done", { "done-failed": failed })}>
             <span className={cl("done-mark")} aria-hidden="true">{failed ? "!" : "\u2713"}</span>
             <span className={cl("done-text")}>{message ?? error}</span>
-            <button type="button" className={cl("ghost")} onClick={Farmer.dismissFinished}>Dismiss</button>
+            <button type="button" className={cl("ghost")} onClick={Farmer.dismissFinished}>{t("Dismiss", "Kapat")}</button>
         </section>
     );
 }
@@ -1242,7 +1262,7 @@ function Tabs({ value, onChange }: { value: Tab; onChange: (tab: Tab) => void; }
                     className={cl("tab", { "tab-on": tab.id === value })}
                     onClick={() => onChange(tab.id)}
                 >
-                    {tab.label}
+                    {t(tab.label, { time: "Oyun süresi", variety: "Çeşitlilik", stream: "Yayın", all: "Tümü" }[tab.id])}
                 </button>
             ))}
         </div>
@@ -1296,11 +1316,11 @@ function SourcePicker({ sources, value, loading, disabled, onChange }: {
     const menuRef = useRef<HTMLDivElement>(null);
 
     const options = useMemo<SourceOption[]>(() => [
-        { id: "", label: "Main screen", tag: "Auto" },
+        { id: "", label: t("Main screen", "Ana ekran"), tag: t("Auto", "Otomatik") },
         ...sources.map(source => ({
             id: source.id,
             label: source.name,
-            tag: source.kind === "screen" ? "Screen" : "Window"
+            tag: source.kind === "screen" ? t("Screen", "Ekran") : t("Window", "Pencere")
         }))
     ], [sources]);
 
@@ -1433,7 +1453,7 @@ function SourcePicker({ sources, value, loading, disabled, onChange }: {
             <div
                 ref={menuRef}
                 role="listbox"
-                aria-label="Stream capture source"
+                aria-label={t("Stream capture source", "Yayın kaynağı")}
                 className={cl("popover")}
                 style={{
                     top: coords.top,
@@ -1478,14 +1498,14 @@ function SourcePicker({ sources, value, loading, disabled, onChange }: {
                 role="combobox"
                 aria-expanded={open}
                 aria-haspopup="listbox"
-                aria-label="Stream capture source"
+                aria-label={t("Stream capture source", "Yayın kaynağı")}
                 disabled={disabled || loading}
                 className={cl("picker-btn", { "picker-btn-open": open })}
                 onClick={toggle}
                 onKeyDown={onTriggerKeyDown}
             >
                 <span className={cl("picker-label")}>
-                    {loading ? "Loading sources..." : current.label}
+                    {loading ? t("Loading sources...", "Kaynaklar yükleniyor…") : current.label}
                 </span>
                 <svg
                     className={cl("picker-chevron", { "picker-chevron-open": open })}
@@ -1513,6 +1533,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
     const { apps, error: catalogueError, retry: retryCatalogue } = useCatalogue();
     const { status, progress } = useFarmerState();
     const refreshView = useForceUpdater();
+    useEffect(() => watchLanguage(refreshView), [refreshView]);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const [tab, setTab] = useState<Tab>("time");
@@ -1626,37 +1647,37 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
         copyToClipboard(Farmer.ALT_WATCH_SNIPPET)
             .then(() => {
                 setCopiedAlt(true);
-                showToast({ text: "Copied alt auto-watch script. Paste it into your alt's DevTools console.", variant: "success" });
+                showToast({ text: t("Copied alt auto-watch script. Paste it into your alt's DevTools console.", "Yardımcı betik kopyalandı. İkinci hesabın geliştirici konsoluna yapıştır."), variant: "success" });
                 if (copyTimerRef.current != null) clearTimeout(copyTimerRef.current);
                 copyTimerRef.current = setTimeout(() => setCopiedAlt(false), 2_500);
             })
             .catch(() => {
-                showToast({ text: "Could not copy script to clipboard.", variant: "critical" });
+                showToast({ text: t("Could not copy script to clipboard.", "Betik panoya kopyalanamadı."), variant: "critical" });
             });
     }
 
     function fixNoTrack() {
         if (Farmer.enableNoTrackBadgeTracking()) {
             refreshView();
-            showToast({ text: "Enabled badge tracking in NoTrack. Reload Discord to apply.", variant: "success" });
+            showToast({ text: t("Enabled badge tracking in NoTrack. Reload Discord to apply.", "NoTrack rozet takibi açıldı. Discord’u yeniden yükle."), variant: "success" });
         } else {
-            showToast({ text: "Could not update NoTrack settings automatically. Open Plugins › NoTrack manually.", variant: "critical" });
+            showToast({ text: t("Could not update NoTrack settings automatically. Open Plugins › NoTrack manually.", "NoTrack ayarları değiştirilemedi. Eklentiler › NoTrack bölümünü aç."), variant: "critical" });
         }
     }
 
     function fixActivitySharing() {
         void Farmer.enableGameActivitySharing().then(ok => {
             refreshView();
-            if (ok) showToast({ text: "Enabled Discord activity sharing.", variant: "success" });
-            else showToast({ text: "Could not enable activity sharing. Turn it on under Activity Privacy.", variant: "critical" });
+            if (ok) showToast({ text: t("Enabled Discord activity sharing.", "Etkinlik paylaşımı açıldı."), variant: "success" });
+            else showToast({ text: t("Could not enable activity sharing. Turn it on under Activity Privacy.", "Etkinlik paylaşımı açılamadı. Etkinlik Gizliliği bölümünü kontrol et."), variant: "critical" });
         });
     }
 
     function fixInvisibleStatus() {
         void Farmer.setVisibleOnlineStatus().then(ok => {
             refreshView();
-            if (ok) showToast({ text: "Switched Discord status to Online.", variant: "success" });
-            else showToast({ text: "Could not change Discord status. Switch off Invisible manually.", variant: "critical" });
+            if (ok) showToast({ text: t("Switched Discord status to Online.", "Durum çevrimiçi olarak değiştirildi."), variant: "success" });
+            else showToast({ text: t("Could not change Discord status. Switch off Invisible manually.", "Discord durumu değiştirilemedi. Görünmez modunu elle kapat."), variant: "critical" });
         });
     }
 
@@ -1679,13 +1700,13 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
     const allAlreadyMet = allMissingHours * 3_600_000 < 60_000 && allMissingGames <= 0 && allMissingStream * 3_600_000 < 30_000;
 
     const liveBlocker = noTrackState !== "ok"
-        ? "Enable badge tracking in NoTrack above"
-        : (liveSelectedApps.length === 0 && apps == null ? "Loading game catalog..." : null);
+        ? t("Enable badge tracking in NoTrack above", "NoTrack’te rozet takibini aç")
+        : (liveSelectedApps.length === 0 && apps == null ? t("Loading game catalog...", "Oyun kataloğu yükleniyor…") : null);
 
     const streamBlocker = voice.problem != null
         ? voice.problem
         : noTrackState !== "ok"
-            ? "Enable badge tracking in NoTrack above"
+            ? t("Enable badge tracking in NoTrack above", "NoTrack’te rozet takibini aç")
             : null;
 
     return (
@@ -1694,13 +1715,14 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                 <header className={cl("header")}>
                     <div>
                         <h2 className={cl("title")}>Badge Farmer</h2>
-                        <p className={cl("subtitle")}>Pick a badge, start a run, and keep Discord open.</p>
+                        <p className={cl("subtitle")}>{t("Pick a badge, start a run, and keep Discord open.", "Bir rozet seç, oturumu başlat ve Discord’u açık tut.")}</p>
                     </div>
-                    <span className={cl("status", { "status-on": busy })}>{busy ? "Running" : "Idle"}</span>
+                    <span className={cl("status", { "status-on": busy })}>{busy ? t("Running", "Çalışıyor") : t("Idle", "Beklemede")}</span>
                 </header>
             )}
 
             <ProgressOverview
+                key={progress.userId}
                 progress={progress}
                 activeTab={tab}
                 busy={busy}
@@ -1709,7 +1731,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
 
             {personalization === false && (
                 <div className={cl("callout", "callout-danger")}>
-                    Data personalization is off. Turn on "Use data to personalize my Discord experience" under Data &amp; Privacy or Discord will drop these sessions.
+                    {t("Data personalization is off. Turn on \"Use data to personalize my Discord experience\" under Data & Privacy or Discord will drop these sessions.", "Veri kişiselleştirme kapalı. Discord bu oturumları kaydetmeyebilir. Veri ve Gizlilik ayarlarını kontrol et.")}
                 </div>
             )}
 
@@ -1719,7 +1741,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
             {catalogueError != null && (
                 <div className={cl("callout", "callout-danger", "callout-row")}>
                     <span>{catalogueError}</span>
-                    <button type="button" className={cl("ghost")} onClick={retryCatalogue}>Retry</button>
+                    <button type="button" className={cl("ghost")} onClick={retryCatalogue}>{t("Retry", "Tekrar dene")}</button>
                 </div>
             )}
 
@@ -1730,15 +1752,15 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                     key="time"
                     intro={
                         timeStrategy === "live"
-                            ? "Shows up to 5 Windows games as running in Discord so real playtime counts at 1x real-time while the app stays open."
+                            ? t("Shows up to 5 Windows games as running in Discord so real playtime counts at 1x real-time while the app stays open.", "Discord’da en fazla 5 Windows oyununu açık gösterir. Uygulama açıkken süre gerçek zamanlı ilerler.")
                             : timeStrategy === "spread"
                                 ? `Sends ${perGame ?? Farmer.DEFAULT_HOURS_PER_GAME}-hour play sessions across unused Windows games.`
-                                : "Logs sessions on one game. Discord caps single-game credit at about 24 hours per day."
+                                : t("Logs sessions on one game. Discord caps single-game credit at about 24 hours per day.", "Tek bir oyunun oturumlarını kaydeder. Günlük sınır yaklaşık 24 saattir.")
                     }
                     action={
                         timeStrategy === "live" ? (
                             <StartButton
-                                label={liveAlreadyMet ? "Target reached" : "Start Live Idle"}
+                                label={liveAlreadyMet ? t("Target reached", "Hedefe ulaşıldı") : t("Start Live Idle", "Canlı oturumu başlat")}
                                 eta={
                                     liveAlreadyMet
                                         ? `At ${formatCount(progress.time.current)}h · pick a higher tier`
@@ -1764,7 +1786,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                             />
                         ) : timeStrategy === "spread" ? (
                             <StartButton
-                                label={spreadAlreadyMet ? "Target reached" : "Start Fast Spread"}
+                                label={spreadAlreadyMet ? t("Target reached", "Hedefe ulaşıldı") : t("Start Fast Spread", "Hızlı dağıtımı başlat")}
                                 eta={
                                     spreadAlreadyMet
                                         ? `At ${formatCount(progress.time.current)}h · switch Goal mode to add more`
@@ -1777,7 +1799,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                             />
                         ) : (
                             <StartButton
-                                label={selected == null ? "Pick a game" : `Start ${selected.name}`}
+                                label={selected == null ? t("Pick a game", "Oyun seç") : t(`Start ${selected.name}`, `${selected.name} başlat`)}
                                 eta={singleBatches != null && singleHours != null ? `+${singleHours.toLocaleString()}h · ${formatDuration(singleBatches * SECONDS_PER_BATCH)}` : null}
                                 disabled={busy || selected == null || singleHours == null || chunk == null}
                                 onClick={() => void Farmer.startSingleGameTime(selected!, singleHours!, chunk!, false)}
@@ -1787,44 +1809,44 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                 >
                     {!gamePrivacy.activitySharingEnabled && (
                         <div className={cl("callout", "callout-danger", "callout-row")}>
-                            <span>Activity sharing is off under Activity Privacy. Discord skips Game Time while your game status is hidden.</span>
-                            <button type="button" className={cl("ghost")} onClick={fixActivitySharing}>Enable sharing</button>
+                            <span>{t("Activity sharing is off under Activity Privacy. Discord skips Game Time while your game status is hidden.", "Etkinlik paylaşımı kapalı. Oyun durumu gizliyken Discord oyun süresini saymaz.")}</span>
+                            <button type="button" className={cl("ghost")} onClick={fixActivitySharing}>{t("Enable sharing", "Paylaşımı aç")}</button>
                         </div>
                     )}
 
                     {gamePrivacy.isInvisible && (
                         <div className={cl("callout", "callout-warn", "callout-row")}>
-                            <span>Your Discord status is Invisible. Switch to Online, Idle, or Do Not Disturb so Discord records game presence.</span>
-                            <button type="button" className={cl("ghost")} onClick={fixInvisibleStatus}>Go Online</button>
+                            <span>{t("Your Discord status is Invisible. Switch to Online, Idle, or Do Not Disturb so Discord records game presence.", "Görünmez modundasın. Discord’un oyun etkinliğini kaydetmesi için görünür bir durum seç.")}</span>
+                            <button type="button" className={cl("ghost")} onClick={fixInvisibleStatus}>{t("Go Online", "Çevrimiçi ol")}</button>
                         </div>
                     )}
 
                     {!gamePrivacy.presenceEnabled && timeStrategy !== "live" && (
                         <div className={cl("callout", "callout-warn", "callout-row")}>
-                            <span>Game presence is turned off in plugin settings. Enable it so Discord sees an active game session.</span>
-                            <button type="button" className={cl("ghost")} onClick={() => Farmer.setShowSpoofedPresence(true)}>Show status</button>
+                            <span>{t("Game presence is turned off in plugin settings. Enable it so Discord sees an active game session.", "Eklentide oyun durumu kapalı. Discord’un oturumu görmesi için aç.")}</span>
+                            <button type="button" className={cl("ghost")} onClick={() => Farmer.setShowSpoofedPresence(true)}>{t("Show status", "Durumu göster")}</button>
                         </div>
                     )}
 
                     {timeStrategy === "live" && noTrackState === "disabled_in_settings" && (
                         <div className={cl("callout", "callout-danger", "callout-row")}>
-                            <span>NoTrack has badge tracking off, blocking Discord's native game heartbeats.</span>
-                            <button type="button" className={cl("ghost")} onClick={fixNoTrack}>Enable in NoTrack</button>
+                            <span>{t("NoTrack has badge tracking off, blocking Discord's native game heartbeats.", "NoTrack’te rozet takibi kapalı. Oyun etkinliği engelleniyor.")}</span>
+                            <button type="button" className={cl("ghost")} onClick={fixNoTrack}>{t("Enable in NoTrack", "NoTrack’te aç")}</button>
                         </div>
                     )}
 
                     {timeStrategy === "live" && noTrackState === "needs_restart" && (
                         <div className={cl("callout", "callout-warn", "callout-row")}>
-                            <span>Reload Discord once so NoTrack's badge tracking change takes effect.</span>
-                            <button type="button" className={cl("ghost")} onClick={() => location.reload()}>Reload</button>
+                            <span>{t("Reload Discord once so NoTrack's badge tracking change takes effect.", "Değişikliğin uygulanması için Discord’u yeniden yükle.")}</span>
+                            <button type="button" className={cl("ghost")} onClick={() => location.reload()}>{t("Reload", "Yeniden yükle")}</button>
                         </div>
                     )}
 
                     <ModePills
                         options={[
-                            { id: "live", label: "Live idle" },
-                            { id: "spread", label: "Fast spread" },
-                            { id: "single", label: "Single game" }
+                            { id: "live", label: t("Live idle", "Canlı oturum") },
+                            { id: "spread", label: t("Fast spread", "Hızlı dağıtım") },
+                            { id: "single", label: t("Single game", "Tek oyun") }
                         ]}
                         value={timeStrategy}
                         disabled={busy}
@@ -1835,8 +1857,8 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                         <>
                             <ModePills
                                 options={[
-                                    { id: "delta", label: `Reach target (resumes from ${formatCount(progress.time.current)}h)` },
-                                    { id: "add", label: "Idle full duration on top" }
+                                    { id: "delta", label: t(`Reach target (resumes from ${formatCount(progress.time.current)}h)`, `Hedefe ulaş (${formatCount(progress.time.current)} saatten devam et)`) },
+                                    { id: "add", label: t("Idle full duration on top", "Sürenin tamamını ekle") }
                                 ]}
                                 value={goalMode}
                                 disabled={busy}
@@ -1849,31 +1871,31 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                 max={Farmer.MAX_CONCURRENT_LIVE_GAMES}
                                 onChange={setLiveSelectedApps}
                                 disabled={busy}
-                                emptyPlaceholder="Auto-pick games (or search to pin up to 5)"
+                                emptyPlaceholder={t("Auto-pick games (or search to pin up to 5)", "Otomatik seç veya en fazla 5 oyun sabitle")}
                             />
                             <div className={cl("row")}>
                                 <Field
-                                    label={subtractExisting ? "Target milestone" : "Hours to idle"}
-                                    suffix="hours"
+                                    label={subtractExisting ? t("Target milestone", "Hedef seviye") : t("Hours to idle", "Oturum süresi")}
+                                    suffix={t("hours", "saat")}
                                     value={liveTarget}
                                     disabled={busy}
                                     onChange={val => {
                                         setLiveTouched(true);
                                         setLiveTarget(val);
                                     }}
-                                    hint="Saves progress across restarts (1x real-time)"
+                                    hint={t("Saves progress across restarts (1x real-time)", "Yeniden başlatınca ilerleme korunur (gerçek zamanlı)")}
                                     error={liveHours == null ? `Use 0.1 to ${Farmer.MAX_TARGET_HOURS.toLocaleString()}` : null}
                                 />
                                 <Field
-                                    label="Concurrent games"
-                                    suffix="games"
+                                    label={t("Concurrent games", "Eş zamanlı oyunlar")}
+                                    suffix={t("games", "oyun")}
                                     value={liveSelectedApps.length > 0 ? String(liveSelectedApps.length) : liveConcurrent}
                                     disabled={busy || liveSelectedApps.length > 0}
                                     onChange={setLiveConcurrent}
                                     hint={
                                         liveSelectedApps.length > 0
                                             ? `Pinned to ${liveSelectedApps.length} selected ${liveSelectedApps.length === 1 ? "game" : "games"} (1x Game Time)`
-                                            : "1 is normal; 2–5 show multiple games (Discord counts 1x real-time)"
+                                            : t("1 is normal; 2–5 show multiple games (Discord counts 1x real-time)", "Normal değer 1. Birden fazla oyunda da süre gerçek zamanlı ilerler.")
                                     }
                                     error={liveSelectedApps.length === 0 && concurrentCount == null ? `Whole number, 1 to ${Farmer.MAX_CONCURRENT_LIVE_GAMES}` : null}
                                 />
@@ -1882,12 +1904,12 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                     ) : timeStrategy === "spread" ? (
                         <>
                             <div className={cl("callout", "callout-warn")}>
-                                Discord patched instant /science Game Time in Nov 2026, so this mode usually only adds Game Variety now. Use Live idle for real Game Time hours.
+                                {t("Discord patched instant /science Game Time in Nov 2026, so this mode usually only adds Game Variety now. Use Live idle for real Game Time hours.", "Kasım 2026 değişikliğinden sonra bu mod genellikle yalnızca oyun çeşitliliğini artırır.")}
                             </div>
                             <ModePills
                                 options={[
-                                    { id: "delta", label: `Reach target (subtracts ${formatCount(progress.time.current)}h)` },
-                                    { id: "add", label: "Add full amount on top" }
+                                    { id: "delta", label: t(`Reach target (subtracts ${formatCount(progress.time.current)}h)`, `Hedefe ulaş (${formatCount(progress.time.current)} saat düşülür)`) },
+                                    { id: "add", label: t("Add full amount on top", "Tam miktarı ekle") }
                                 ]}
                                 value={goalMode}
                                 disabled={busy}
@@ -1895,8 +1917,8 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                             />
                             <div className={cl("row")}>
                                 <Field
-                                    label={subtractExisting ? "Target milestone" : "Hours to add"}
-                                    suffix="hours"
+                                    label={subtractExisting ? t("Target milestone", "Hedef seviye") : t("Hours to add", "Eklenecek saat")}
+                                    suffix={t("hours", "saat")}
                                     value={spreadTarget}
                                     disabled={busy}
                                     onChange={setSpreadTarget}
@@ -1910,12 +1932,12 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                     error={spreadHours == null ? `Use 1 to ${maxSpreadHours.toLocaleString()}` : null}
                                 />
                                 <Field
-                                    label="Hours per game"
-                                    suffix="hours"
+                                    label={t("Hours per game", "Oyun başına saat")}
+                                    suffix={t("hours", "saat")}
                                     value={hoursPerGame}
                                     disabled={busy}
                                     onChange={setHoursPerGame}
-                                    hint="2 to 4 hours per game matches natural sessions"
+                                    hint={t("2 to 4 hours per game matches natural sessions", "Oyun başına 2–4 saat doğal oturumlara karşılık gelir")}
                                     error={perGame == null ? `Whole number, 1 to ${Farmer.MAX_CHUNK_HOURS}` : null}
                                 />
                             </div>
@@ -1923,7 +1945,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                     ) : (
                         <>
                             <div className={cl("callout", "callout-warn")}>
-                                Discord patched instant /science Game Time in Nov 2026. Use Live idle (with a pinned game) for real hours.
+                                {t("Discord patched instant /science Game Time in Nov 2026. Use Live idle (with a pinned game) for real hours.", "Kasım 2026 değişikliğinden sonra anlık oyun süresi kullanılamıyor.")}
                             </div>
                             <GamePicker apps={apps} error={catalogueError} selected={selected} onSelect={setSelected} disabled={busy} />
                             {selected != null && todaySingleSent > 0 && (
@@ -1933,22 +1955,22 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                             )}
                             {singleHours != null && singleHours > 24 && (
                                 <div className={cl("callout", "callout-warn")}>
-                                    Discord discards extra hours past ~24 hours per game per day. Switch to "Live idle" above for real-time milestones.
+                                    {t("Discord discards extra hours past ~24 hours per game per day. Switch to \"Live idle\" above for real-time milestones.", "Discord oyun başına günlük yaklaşık 24 saati aşan süreyi saymaz.")}
                                 </div>
                             )}
                             <div className={cl("row")}>
                                 <Field
-                                    label="Hours to send today"
-                                    suffix="hours"
+                                    label={t("Hours to send today", "Bugün gönderilecek saat")}
+                                    suffix={t("hours", "saat")}
                                     value={singleTarget}
                                     disabled={busy}
                                     onChange={setSingleTarget}
-                                    hint="24 hours max credited per day on one title"
+                                    hint={t("24 hours max credited per day on one title", "Tek oyun için günlük sınır 24 saat")}
                                     error={singleHours == null ? `Use 1 to ${Farmer.MAX_TARGET_HOURS.toLocaleString()}` : null}
                                 />
                                 <Field
-                                    label="Hours per session"
-                                    suffix="hours"
+                                    label={t("Hours per session", "Oturum başına saat")}
+                                    suffix={t("hours", "saat")}
                                     value={singleChunk}
                                     disabled={busy}
                                     onChange={setSingleChunk}
@@ -1963,7 +1985,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                         value={activeTimeValue}
                         current={progress.time.current}
                         tiers={TIME_TIERS}
-                        unit="hours"
+                        unit={t("hours", "saat")}
                         disabled={busy}
                         onPick={target => {
                             if (timeStrategy === "live") {
@@ -1984,10 +2006,10 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
             {tab === "variety" && (
                 <Panel
                     key="variety"
-                    intro="Posts one session per unused Windows game, skipping games Discord already saw you play on this PC and titles claimed in prior runs."
+                    intro={t("Posts one session per unused Windows game, skipping games Discord already saw you play on this PC and titles claimed in prior runs.", "Daha önce oynanan ve önceki oturumlarda eklenen oyunları atlar. Her yeni Windows oyunu için bir oturum kaydeder.")}
                     action={
                         <StartButton
-                            label={varietyAlreadyMet ? "Target reached" : "Start Variety"}
+                            label={varietyAlreadyMet ? t("Target reached", "Hedefe ulaşıldı") : t("Start Variety", "Çeşitliliği başlat")}
                             eta={
                                 varietyAlreadyMet
                                     ? `At ${progress.variety.current} games · switch Goal mode to claim more`
@@ -2002,8 +2024,8 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                 >
                     <ModePills
                         options={[
-                            { id: "delta", label: `Reach target (subtracts ${progress.variety.current} games)` },
-                            { id: "add", label: "Add full amount on top" }
+                            { id: "delta", label: t(`Reach target (subtracts ${progress.variety.current} games)`, `Hedefe ulaş (${progress.variety.current} oyun düşülür)`) },
+                            { id: "add", label: t("Add full amount on top", "Tam miktarı ekle") }
                         ]}
                         value={goalMode}
                         disabled={busy}
@@ -2011,7 +2033,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                     />
                     <div className={cl("row")}>
                         <Field
-                            label={subtractExisting ? "Target milestone" : "New games to add"}
+                            label={subtractExisting ? t("Target milestone", "Hedef seviye") : t("New games to add", "Eklenecek yeni oyun")}
                             value={varietyCount}
                             disabled={busy}
                             onChange={setVarietyCount}
@@ -2025,20 +2047,20 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                             error={games == null ? `Whole number, 1 to ${(apps?.length ?? 1_000).toLocaleString()}` : null}
                         />
                         <Field
-                            label="Each session"
-                            suffix="min"
+                            label={t("Each session", "Oturum süresi")}
+                            suffix={t("min", "dk")}
                             value={varietyMinutes}
                             disabled={busy}
                             onChange={setVarietyMinutes}
-                            hint="Five minutes per game is plenty"
-                            error={minutes == null ? "Use 1 to 1,440" : null}
+                            hint={t("Five minutes per game is plenty", "Oyun başına beş dakika yeterli")}
+                            error={minutes == null ? t("Use 1 to 1,440", "1 ile 1.440 arasında gir") : null}
                         />
                     </div>
                     <TierMeter
                         value={games != null && !subtractExisting ? progress.variety.current + games : games}
                         current={progress.variety.current}
                         tiers={VARIETY_TIERS}
-                        unit="games"
+                        unit={t("games", "oyun")}
                         disabled={busy}
                         onPick={target => {
                             setGoalMode("delta");
@@ -2051,10 +2073,10 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
             {tab === "stream" && (
                 <Panel
                     key="stream"
-                    intro="Discord verifies streaming hours against live media servers and an active viewer. BadgeFarmer resumes from your saved hours and keeps Go Live unpaused at low GPU cost."
+                    intro={t("Discord verifies streaming hours against live media servers and an active viewer. BadgeFarmer resumes from your saved hours and keeps Go Live unpaused at low GPU cost.", "Discord yayın süresini canlı yayın sunucuları ve etkin izleyici üzerinden doğrular. Oturum kayıtlı süreden devam eder.")}
                     action={
                         <StartButton
-                            label={streamAlreadyMet ? "Target reached" : "Go live"}
+                            label={streamAlreadyMet ? t("Target reached", "Hedefe ulaşıldı") : t("Go live", "Yayına başla")}
                             eta={
                                 streamAlreadyMet
                                     ? `At ${formatCount(progress.stream.current)}h · pick a higher tier`
@@ -2087,42 +2109,42 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
 
                     {noTrackState === "disabled_in_settings" && (
                         <div className={cl("callout", "callout-danger", "callout-row")}>
-                            <span>NoTrack has badge tracking off, blocking Discord's stream badge events.</span>
-                            <button type="button" className={cl("ghost")} onClick={fixNoTrack}>Enable in NoTrack</button>
+                            <span>{t("NoTrack has badge tracking off, blocking Discord's stream badge events.", "NoTrack yayın rozeti olaylarını engelliyor.")}</span>
+                            <button type="button" className={cl("ghost")} onClick={fixNoTrack}>{t("Enable in NoTrack", "NoTrack’te aç")}</button>
                         </div>
                     )}
 
                     {noTrackState === "needs_restart" && (
                         <div className={cl("callout", "callout-warn", "callout-row")}>
-                            <span>Reload Discord once so NoTrack's badge tracking change takes effect.</span>
-                            <button type="button" className={cl("ghost")} onClick={() => location.reload()}>Reload</button>
+                            <span>{t("Reload Discord once so NoTrack's badge tracking change takes effect.", "Değişikliğin uygulanması için Discord’u yeniden yükle.")}</span>
+                            <button type="button" className={cl("ghost")} onClick={() => location.reload()}>{t("Reload", "Yeniden yükle")}</button>
                         </div>
                     )}
 
                     {idleWithStream && !gamePrivacy.activitySharingEnabled && (
                         <div className={cl("callout", "callout-danger", "callout-row")}>
-                            <span>Activity sharing is off under Activity Privacy. Enable it so co-idled Game Time counts while streaming.</span>
-                            <button type="button" className={cl("ghost")} onClick={fixActivitySharing}>Enable sharing</button>
+                            <span>{t("Activity sharing is off under Activity Privacy. Enable it so co-idled Game Time counts while streaming.", "Etkinlik paylaşımı kapalı. Yayın sırasında oyun süresi kaydedilmeyebilir.")}</span>
+                            <button type="button" className={cl("ghost")} onClick={fixActivitySharing}>{t("Enable sharing", "Paylaşımı aç")}</button>
                         </div>
                     )}
 
                     {idleWithStream && gamePrivacy.isInvisible && (
                         <div className={cl("callout", "callout-warn", "callout-row")}>
-                            <span>Your Discord status is Invisible. Go Online so co-idled Game Time counts while streaming.</span>
-                            <button type="button" className={cl("ghost")} onClick={fixInvisibleStatus}>Go Online</button>
+                            <span>{t("Your Discord status is Invisible. Go Online so co-idled Game Time counts while streaming.", "Görünmez modundasın. Yayın sırasında oyun süresi kaydedilmeyebilir.")}</span>
+                            <button type="button" className={cl("ghost")} onClick={fixInvisibleStatus}>{t("Go Online", "Çevrimiçi ol")}</button>
                         </div>
                     )}
 
                     {sharingFullScreen && (
                         <div className={cl("callout", "callout-warn")}>
-                            Default capture shares your main screen. Pick a single window below or close private tabs before you go live.
+                            {t("Default capture shares your main screen. Pick a single window below or close private tabs before you go live.", "Varsayılan olarak ana ekranın paylaşılır. Yayına başlamadan tek bir pencere seç veya özel sekmelerini kapat.")}
                         </div>
                     )}
 
                     <ModePills
                         options={[
-                            { id: "delta", label: `Reach target (resumes from ${formatCount(progress.stream.current)}h)` },
-                            { id: "add", label: "Stream full duration on top" }
+                            { id: "delta", label: t(`Reach target (resumes from ${formatCount(progress.stream.current)}h)`, `Hedefe ulaş (${formatCount(progress.stream.current)} saatten devam et)`) },
+                            { id: "add", label: t("Stream full duration on top", "Yayın süresinin tamamını ekle") }
                         ]}
                         value={goalMode}
                         disabled={busy}
@@ -2131,19 +2153,19 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
 
                     <div className={cl("row")}>
                         <Field
-                            label={subtractExisting ? "Target milestone" : "Hours to stream"}
-                            suffix="hours"
+                            label={subtractExisting ? t("Target milestone", "Hedef seviye") : t("Hours to stream", "Yayın süresi")}
+                            suffix={t("hours", "saat")}
                             value={streamTarget}
                             disabled={busy}
                             onChange={val => {
                                 setStreamTouched(true);
                                 setStreamTarget(val);
                             }}
-                            hint="Saves live progress across restarts while a viewer watches"
+                            hint={t("Saves live progress across restarts while a viewer watches", "İzleyici varken ilerleme yeniden başlatmalar arasında korunur")}
                             error={streamHours == null ? `Use 0.1 to ${Farmer.MAX_TARGET_HOURS.toLocaleString()}` : null}
                         />
                         <div className={cl("field")}>
-                            <span className={cl("field-label")}>Capture source</span>
+                            <span className={cl("field-label")}>{t("Capture source", "Yayın kaynağı")}</span>
                             <div className={cl("select-row")}>
                                 <SourcePicker
                                     sources={streamSources.sources}
@@ -2158,10 +2180,10 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                     disabled={busy || streamSources.loading}
                                     onClick={streamSources.refresh}
                                 >
-                                    {streamSources.loading ? "..." : "Refresh"}
+                                    {streamSources.loading ? "..." : t("Refresh", "Yenile")}
                                 </button>
                             </div>
-                            <span className={cl("field-note")}>Pick a blank window to avoid sharing your desktop</span>
+                            <span className={cl("field-note")}>{t("Pick a blank window to avoid sharing your desktop", "Masaüstünü paylaşmamak için boş bir pencere seç")}</span>
                         </div>
                     </div>
 
@@ -2169,22 +2191,22 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                         <ToggleOption
                             checked={lowPower}
                             disabled={busy}
-                            title="Low-power 480p / 15 FPS"
-                            note="Cuts GPU and upload load while farming, then restores your stream quality on Stop"
+                            title={t("Low-power 480p / 15 FPS", "Düşük güç · 480p / 15 FPS")}
+                            note={t("Cuts GPU and upload load while farming, then restores your stream quality on Stop", "GPU ve ağ yükünü azaltır. Durdurunca önceki kaliteye döner.")}
                             onChange={setLowPower}
                         />
                         <ToggleOption
                             checked={checkpoint}
                             disabled={busy}
-                            title="2-hour checkpoints"
-                            note="Restarts Go Live every 2 hours (avoids Discord's 10h stream cap). Pair with alt auto-watch"
+                            title={t("2-hour checkpoints", "2 saatlik kontrol noktaları")}
+                            note={t("Restarts Go Live every 2 hours (avoids Discord's 10h stream cap). Pair with alt auto-watch", "Yayını iki saatte bir yeniden başlatır")}
                             onChange={setCheckpoint}
                         />
                         <ToggleOption
                             checked={idleWithStream}
                             disabled={busy}
-                            title="Also idle a game while live"
-                            note="Counts the same hours toward Game Time and Streaming at once"
+                            title={t("Also idle a game while live", "Yayın sırasında oyun da çalıştır")}
+                            note={t("Counts the same hours toward Game Time and Streaming at once", "Aynı süreyi oyun ve yayın için kaydeder")}
                             onChange={setIdleWithStream}
                         />
                     </div>
@@ -2196,15 +2218,15 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                             selected={streamCoGame}
                             onSelect={setStreamCoGame}
                             disabled={busy}
-                            emptyPlaceholder="Auto-pick co-idle game (or search to pin one)"
+                            emptyPlaceholder={t("Auto-pick co-idle game (or search to pin one)", "Otomatik seç veya bir oyun sabitle")}
                         />
                     )}
 
                     <div className={cl("alt-box")}>
                         <div className={cl("alt-copy")}>
-                            <span className={cl("alt-title")}>Alt viewer auto-watch</span>
+                            <span className={cl("alt-title")}>{t("Alt viewer auto-watch", "İkinci hesapla otomatik izleme")}</span>
                             <span className={cl("alt-note")}>
-                                Keeps your alt watching and unpaused across reconnects, background tabs, and checkpoints.
+                                {t("Keeps your alt watching and unpaused across reconnects, background tabs, and checkpoints.", "Yeniden bağlanma ve sekme değişimlerinde izlemeyi sürdürür.")}
                             </span>
                         </div>
                         <div className={cl("alt-actions")}>
@@ -2214,14 +2236,14 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                                 disabled={busy || voice.watchProblem != null}
                                 onClick={() => void Farmer.startViewerWatch()}
                             >
-                                Watch this call
+                                {t("Watch this call", "Bu aramayı izle")}
                             </button>
                             <button
                                 type="button"
                                 className={cl("ghost")}
                                 onClick={copyAltScript}
                             >
-                                {copiedAlt ? "Copied" : "Copy alt script"}
+                                {copiedAlt ? t("Copied", "Kopyalandı") : t("Copy alt script", "Yardımcı betiği kopyala")}
                             </button>
                         </div>
                     </div>
@@ -2230,7 +2252,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                         value={streamHours != null && !subtractExisting ? progress.stream.current + streamHours : streamHours}
                         current={progress.stream.current}
                         tiers={STREAM_TIERS}
-                        unit="hours"
+                        unit={t("hours", "saat")}
                         disabled={busy}
                         onPick={target => {
                             setStreamTouched(true);
@@ -2244,18 +2266,18 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
             {tab === "all" && (
                 <Panel
                     key="all"
-                    intro="Calculates the missing games and hours from your current progress, finishes Game Variety first (~4 seconds), then transitions into Go Live + Live Game Time (if in a voice channel) or Live Game Time."
+                    intro={t("Calculates the missing games and hours from your current progress, finishes Game Variety first (~4 seconds), then transitions into Go Live + Live Game Time (if in a voice channel) or Live Game Time.", "Eksik oyun ve saatleri hesaplar. Önce oyun çeşitliliğini, ardından ses kanalındaysan yayın ve oyun süresini, değilsen sadece oyun süresini işler.")}
                     action={
                         <StartButton
-                            label={allAlreadyMet ? "All three reached" : "Start all three"}
+                            label={allAlreadyMet ? t("All three reached", "Üç hedefe de ulaşıldı") : t("Start all three", "Üçünü başlat")}
                             eta={
                                 allAlreadyMet
-                                    ? "Max tier reached on each track"
+                                    ? t("Max tier reached on each track", "Tüm rozetler son seviyede")
                                     : allBatches > 0
                                         ? `Step 1 takes ${formatDuration(allBatches * SECONDS_PER_BATCH)}`
                                         : noTrackState !== "ok"
-                                            ? "Enable badge tracking in NoTrack above"
-                                            : "Step 1 done · starts live session"
+                                            ? t("Enable badge tracking in NoTrack above", "NoTrack’te rozet takibini aç")
+                                            : t("Step 1 done · starts live session", "1. adım bitti · Canlı oturum başlıyor")
                             }
                             disabled={busy || apps == null || allAlreadyMet || (allMissingGames <= 0 && noTrackState !== "ok")}
                             onClick={() => void Farmer.maxAll(apps!, {
@@ -2268,50 +2290,50 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
                 >
                     {noTrackState === "disabled_in_settings" && (
                         <div className={cl("callout", "callout-danger", "callout-row")}>
-                            <span>NoTrack has badge tracking off, blocking live Game Time and Streaming heartbeats.</span>
-                            <button type="button" className={cl("ghost")} onClick={fixNoTrack}>Enable in NoTrack</button>
+                            <span>{t("NoTrack has badge tracking off, blocking live Game Time and Streaming heartbeats.", "NoTrack oyun ve yayın etkinliğini engelliyor.")}</span>
+                            <button type="button" className={cl("ghost")} onClick={fixNoTrack}>{t("Enable in NoTrack", "NoTrack’te aç")}</button>
                         </div>
                     )}
 
                     {noTrackState === "needs_restart" && (
                         <div className={cl("callout", "callout-warn", "callout-row")}>
-                            <span>Reload Discord once so NoTrack's badge tracking change takes effect.</span>
-                            <button type="button" className={cl("ghost")} onClick={() => location.reload()}>Reload</button>
+                            <span>{t("Reload Discord once so NoTrack's badge tracking change takes effect.", "Değişikliğin uygulanması için Discord’u yeniden yükle.")}</span>
+                            <button type="button" className={cl("ghost")} onClick={() => location.reload()}>{t("Reload", "Yeniden yükle")}</button>
                         </div>
                     )}
 
                     {allMissingHours > 0 && !gamePrivacy.activitySharingEnabled && (
                         <div className={cl("callout", "callout-danger", "callout-row")}>
-                            <span>Activity sharing is off under Activity Privacy. Enable it so Game Time counts during Step 2.</span>
-                            <button type="button" className={cl("ghost")} onClick={fixActivitySharing}>Enable sharing</button>
+                            <span>{t("Activity sharing is off under Activity Privacy. Enable it so Game Time counts during Step 2.", "Etkinlik paylaşımı kapalı. İkinci adımda oyun süresi kaydedilmeyebilir.")}</span>
+                            <button type="button" className={cl("ghost")} onClick={fixActivitySharing}>{t("Enable sharing", "Paylaşımı aç")}</button>
                         </div>
                     )}
 
                     {allMissingHours > 0 && gamePrivacy.isInvisible && (
                         <div className={cl("callout", "callout-warn", "callout-row")}>
-                            <span>Your Discord status is Invisible. Go Online so Game Time counts during Step 2.</span>
-                            <button type="button" className={cl("ghost")} onClick={fixInvisibleStatus}>Go Online</button>
+                            <span>{t("Your Discord status is Invisible. Go Online so Game Time counts during Step 2.", "Görünmez modundasın. İkinci adımda oyun süresi kaydedilmeyebilir.")}</span>
+                            <button type="button" className={cl("ghost")} onClick={fixInvisibleStatus}>{t("Go Online", "Çevrimiçi ol")}</button>
                         </div>
                     )}
 
                     <ol className={cl("flow")}>
                         <li className={cl("flow-step")}>
-                            <span className={cl("flow-name")}>Game Variety</span>
+                            <span className={cl("flow-name")}>{t("Game Variety", "Oyun çeşitliliği")}</span>
                             <span className={cl("flow-note")}>
                                 {allMissingGames <= 0
-                                    ? "Universalist (100 games) is already reached; step skipped"
+                                    ? t("Universalist (100 games) is already reached; step skipped", "Universalist (100 oyun) tamamlandı, bu adım atlandı")
                                     : `Claims ${allMissingGames.toLocaleString()} unused Windows games to unlock Universalist`}
                             </span>
                         </li>
                         <li className={cl("flow-step")}>
-                            <span className={cl("flow-name")}>Live Session</span>
+                            <span className={cl("flow-name")}>{t("Live Session", "Canlı oturum")}</span>
                             <span className={cl("flow-note")}>
                                 {voice.problem == null && noTrackState === "ok" && allMissingStream > 0
-                                    ? `Goes live in ${voice.channelName}${allMissingHours > 0 ? " while idling a game at the same time" : ""} (${Math.ceil(allMissingStream).toLocaleString()}h left)`
+                                    ? `Goes live in ${voice.channelName}${allMissingHours > 0 ? t("while idling a game at the same time", "aynı anda oyun çalışırken") : ""} (${Math.ceil(allMissingStream).toLocaleString()}h left)`
                                     : allMissingHours > 0 && noTrackState === "ok"
                                         ? `Starts Live Game Time (${Math.ceil(allMissingHours).toLocaleString()}h remaining) until you join a voice channel for Streaming`
                                         : allMissingStream <= 0
-                                            ? "Phenomenon (5,000h) is already reached"
+                                            ? t("Phenomenon (5,000h) is already reached", "Phenomenon (5.000 saat) tamamlandı")
                                             : `Join a voice channel (with NoTrack badge tracking on) for the remaining ${Math.ceil(allMissingStream).toLocaleString()} stream hours`}
                             </span>
                         </li>
@@ -2320,7 +2342,7 @@ export function BadgeFarmerDashboard({ isModal = false }: { isModal?: boolean; }
             )}
 
             <p className={cl("footnote")}>
-                Discord syncs Game Time and Variety badges within 24 to 48 hours, and Streaming within 48 hours. Keep Activity Sharing enabled so Discord credits live Game Time.
+                {t("Discord syncs Game Time and Variety badges within 24 to 48 hours, and Streaming within 48 hours. Keep Activity Sharing enabled so Discord credits live Game Time.", "Discord’da oyun süresi ve çeşitlilik rozetlerinin eşitlenmesi 24–48 saat, yayın rozetinin eşitlenmesi 48 saat sürebilir.")}
             </p>
         </div>
     );
@@ -2383,7 +2405,7 @@ export function openBadgeFarmerModal(): string {
                     {...props}
                     size="lg"
                     title="Badge Farmer"
-                    subtitle="Pick a badge, start a run, and keep Discord open."
+                    subtitle={t("Pick a badge, start a run, and keep Discord open.", "Bir rozet seç, oturumu başlat ve Discord’u açık tut.")}
                 >
                     <div className={cl("modal-body")}>
                         <BadgeFarmerDashboard isModal />
