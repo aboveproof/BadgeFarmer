@@ -253,6 +253,15 @@ function TrackIcon({ src, earned }: { src: string; earned: boolean; }) {
     );
 }
 
+const progressNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+
+function progressPercent(value: number, target: number): string {
+    if (value >= target) return "100%";
+    if (value <= 0) return "0%";
+    if (value < target / 100) return "<1%";
+    return `${Math.floor(value * 100 / target)}%`;
+}
+
 function ProgressOverview({
     progress,
     activeTab,
@@ -328,7 +337,7 @@ function ProgressOverview({
     return (
         <section className={cl("overview")} aria-label="Account badge progress">
             <div className={cl("overview-head")}>
-                <span className={cl("overview-title")}>Your badge progress</span>
+                <span className={cl("overview-title")}>Estimated badge progress</span>
                 <div className={cl("overview-actions")}>
                     <button
                         type="button"
@@ -354,11 +363,10 @@ function ProgressOverview({
                     const tierLabel = data.currentTier != null
                         ? `${data.currentTier.name} · T${data.currentTier.level}/10`
                         : "Unranked · T0/10";
-                    const ceiling = data.nextTier?.at ?? maxAt;
-                    const pct = ceiling > 0 ? Math.min(100, (data.current / ceiling) * 100) : 100;
-                    const nextUnit = data.nextTier?.at === 1 ? singular : plural;
+                    const pct = Math.min(100, (data.current / maxAt) * 100);
+                    const remaining = Math.round(((data.nextTier?.at ?? maxAt) - data.current) * 10) / 10;
                     const subline = data.nextTier != null
-                        ? `Next: ${data.nextTier.name} (${data.nextTier.at.toLocaleString()} ${nextUnit})`
+                        ? `${progressNumber.format(remaining)} ${remaining === 1 ? singular : plural} to ${data.nextTier.name}`
                         : "Max tier reached";
 
                     return (
@@ -377,8 +385,9 @@ function ProgressOverview({
                             </div>
 
                             <div className={cl("track-stat")}>
-                                <span className={cl("track-value")}>{formatCount(data.current)}</span>
+                                <span className={cl("track-value")}>{progressNumber.format(data.current)}</span>
                                 <span className={cl("track-unit")}>/ {maxAt.toLocaleString()} {plural}</span>
+                                <span className={cl("track-percent")}>{progressPercent(data.current, maxAt)}</span>
                             </div>
 
                             <div className={cl("track-bar")}>
@@ -389,7 +398,7 @@ function ProgressOverview({
                                 <span className={cl("track-next")}>{subline}</span>
                                 {data.pendingSync > 0 && (
                                     <span className={cl("track-pending")} title="Sent by BadgeFarmer and awaiting Discord's 24 to 48 hour badge sync">
-                                        +{formatCount(data.pendingSync)} queued
+                                        +{progressNumber.format(data.pendingSync)} queued
                                     </span>
                                 )}
                             </div>
@@ -397,6 +406,48 @@ function ProgressOverview({
                     );
                 })}
             </div>
+
+            <details className={cl("insights")}>
+                <summary>Progress breakdown</summary>
+                <div className={cl("insights-scroll")}>
+                    <table aria-label="Progress sources by badge">
+                        <thead>
+                            <tr>
+                                <th scope="col">Source</th>
+                                {cards.map(({ tab, title, plural }) => (
+                                    <th key={tab} scope="col">{title} ({plural})</th>
+                                ))}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <th scope="row">Profile tier</th>
+                                {cards.map(({ tab, data }) => (
+                                    <td key={tab}>{data.profileTier?.name ?? "—"}</td>
+                                ))}
+                            </tr>
+                            {[
+                                { label: "Profile floor", values: cards.map(c => c.data.profileFloor || null) },
+                                { label: "Locally tracked", values: cards.map(c => c.data.trackedTotal) },
+                                { label: "Unique games seen or claimed", values: cards.map(c => c.tab === "variety" ? c.data.clientSeenGames : null) },
+                                { label: "Manual baseline", values: cards.map(c => c.data.manualBaseline) },
+                                { label: "Left to max tier", values: cards.map(c => Math.max(0, c.maxAt - c.data.current)) }
+                            ].map(({ label, values }) => (
+                                <tr key={label}>
+                                    <th scope="row">{label}</th>
+                                    {values.map((value, i) => (
+                                        <td key={cards[i].tab}>{value == null ? "—" : progressNumber.format(value)}</td>
+                                    ))}
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+                <p>
+                    Each estimate uses the highest available value. Local activity and manual baselines can put it ahead of your profile.
+                    {progress.syncedAt != null && ` Last profile check: ${new Date(progress.syncedAt).toLocaleString()}.`}
+                </p>
+            </details>
 
             {editing && (
                 <div className={cl("baseline-box")}>

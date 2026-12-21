@@ -89,6 +89,7 @@
 
 .vc-badge-farmer-overview-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
@@ -206,6 +207,7 @@
 
 .vc-badge-farmer-track-stat {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
     gap: 5px;
 }
@@ -224,6 +226,59 @@
     font-variant-numeric: tabular-nums;
 }
 
+.vc-badge-farmer-track-percent {
+    margin-left: auto;
+    color: var(--text-strong, var(--header-primary));
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.vc-badge-farmer-insights {
+    min-width: 0;
+    color: var(--bf-muted);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.vc-badge-farmer-insights summary {
+    cursor: pointer;
+    color: var(--text-default);
+    font-weight: 600;
+}
+
+.vc-badge-farmer-insights-scroll {
+    overflow-x: auto;
+    margin: 8px 0;
+    border: 1px solid var(--bf-border);
+    border-radius: var(--bf-radius-inner);
+}
+
+.vc-badge-farmer-insights table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+}
+
+.vc-badge-farmer-insights :is(th, td) {
+    padding: 6px 9px;
+    text-align: right;
+    white-space: nowrap;
+}
+
+.vc-badge-farmer-insights th:first-child {
+    text-align: left;
+}
+
+.vc-badge-farmer-insights :is(thead, tbody tr:last-child) {
+    background: var(--bf-raised);
+    font-weight: 600;
+}
+
+.vc-badge-farmer-insights :is(td, thead) {
+    color: var(--text-default);
+}
+
 .vc-badge-farmer-track-bar {
     height: 4px;
     border-radius: 999px;
@@ -240,6 +295,7 @@
 
 .vc-badge-farmer-track-foot {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
@@ -247,12 +303,10 @@
 }
 
 .vc-badge-farmer-track-next {
-    overflow: hidden;
     color: var(--bf-muted);
     font-size: 11px;
     line-height: 14px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
 }
 
 .vc-badge-farmer-track-pending {
