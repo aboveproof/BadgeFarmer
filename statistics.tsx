@@ -48,7 +48,7 @@ export function buildProgressSummary(progress: Farmer.AccountProgress): string {
         { key: "stream", label: t("Streaming", "Yayın"), unit: t("hrs", "saat"), maxAt: Farmer.ETERNAL_HOURS }
     ];
     const lines = [
-        `BadgeFarmer — ${dateKey(Date.now())} (UTC)`,
+        `BadgeFarmer (${dateKey(Date.now())} UTC)`,
         ...items.map(({ key, label, unit, maxAt }) => {
             const track = progress[key];
             const tier = track.currentTier != null ? `${track.currentTier.name} (T${track.currentTier.level}/10)` : t("Unranked", "Seviyesiz");

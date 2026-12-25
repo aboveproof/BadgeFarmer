@@ -977,7 +977,7 @@ Optional environment variables:
   WATCHER_TOKEN           Optional alt account token to watch the stream in VC
   STREAM_TARGET_HOURS     Stream goal in hours (0 = 24/7, default 5000)
   STREAM_CHECKPOINT_HOURS Stream checkpoint restart interval (default 2, 0 = off)
-  CO_IDLE_GAME            true/false (default true — idle a game while streaming)
+  CO_IDLE_GAME            true/false (default true, idle a game while streaming)
   ROTATE_HOURS            Hours before rotating auto-picked games (default 12)
   DISCORD_COOKIE          Optional Cookie header (or CF_CLEARANCE)
   DATA_DIR                Persistent ledger directory (default ./data)

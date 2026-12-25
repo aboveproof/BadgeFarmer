@@ -27,7 +27,7 @@ mkdir -p /opt/badgefarmer /var/lib/badgefarmer
 cp "${VPS_DIR}/index.mjs" /opt/badgefarmer/index.mjs
 if [[ ! -f /opt/badgefarmer/.env ]]; then
   cp "${VPS_DIR}/.env.example" /opt/badgefarmer/.env
-  echo "Created /opt/badgefarmer/.env — edit it and set DISCORD_TOKEN before starting."
+  echo "Created /opt/badgefarmer/.env. Edit it and set DISCORD_TOKEN before starting."
 fi
 
 chown -R badgefarmer:badgefarmer /opt/badgefarmer /var/lib/badgefarmer
