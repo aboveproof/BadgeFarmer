@@ -1,0 +1,24 @@
+[Unit]
+Description=BadgeFarmer Headless Discord Badge Runner
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=badgefarmer
+Group=badgefarmer
+WorkingDirectory=/opt/badgefarmer
+EnvironmentFile=/opt/badgefarmer/.env
+Environment=DATA_DIR=/var/lib/badgefarmer
+ExecStart=/usr/bin/node /opt/badgefarmer/index.mjs
+Restart=always
+RestartSec=10
+TimeoutStopSec=20
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/badgefarmer
+
+[Install]
+WantedBy=multi-user.target

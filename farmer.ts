@@ -43,6 +43,7 @@ import {
     TRACK_TIERS,
     VARIETY_TIERS
 } from "./badges";
+import { type History, readHistory, record } from "./history";
 import {
     apiOrigin,
     creditLiveGameHeartbeat,
@@ -109,6 +110,7 @@ interface SavedStreamSettings {
 }
 
 interface StoredProgressLedger {
+    history: History;
     liveGameMs: number;
     burstGameHours: number;
     varietyGames: number;
@@ -139,6 +141,9 @@ export interface TrackProgress {
 export interface AccountProgress {
     userId: string | null;
     syncedAt: number | null;
+    syncState: "idle" | "cached" | "success" | "failed";
+    history: History;
+    storageError: boolean;
     loading: boolean;
     time: TrackProgress;
     variety: TrackProgress;
@@ -416,6 +421,8 @@ let cachedDirectoryUserId: string | null = null;
 let cachedRawBadges: ProfileBadge[] = [];
 let cachedFallbackDirectory: DirectoryBadgeInput[] = [];
 let cachedSyncedAt: number | null = null;
+let syncState: AccountProgress["syncState"] = "idle";
+const storageErrors = new Set<string>();
 let progressLoading = false;
 let syncRequestSeq = 0;
 
@@ -576,6 +583,7 @@ export function enableNoTrackBadgeTracking(): boolean {
 
 function emptyLedger(): StoredProgressLedger {
     return {
+        history: {},
         liveGameMs: 0,
         burstGameHours: 0,
         varietyGames: 0,
@@ -622,6 +630,7 @@ function sanitizeLedger(raw: unknown): StoredProgressLedger {
     const legacyBurst = typeof obj.liveGameMs === "number" ? 0 : num(obj.gameHours);
 
     return {
+        history: readHistory(obj.history),
         liveGameMs: num(obj.liveGameMs),
         burstGameHours: Math.max(num(obj.burstGameHours), legacyBurst),
         varietyGames: Math.max(num(obj.varietyGames), claimed.length),
@@ -652,27 +661,39 @@ async function ensureLedger(userId: string): Promise<StoredProgressLedger> {
             }
         }
     } catch {
-        // Keep in-memory ledger if IndexedDB fails.
+        storageErrors.add(userId);
+        throw new Error("Could not load local progress");
     }
 
+    const loaded = memoryLedgers.get(userId);
+    if (loaded) return loaded;
+    storageErrors.delete(userId);
     memoryLedgers.set(userId, ledger);
     return ledger;
 }
 
 async function persistLedger(userId: string, ledger: StoredProgressLedger): Promise<void> {
     ledger.claimedGameIds = ledger.claimedGameIds.slice(-15_000);
-    memoryLedgers.set(userId, ledger);
     try {
         await DataStore.set(`${LEDGER_KEY_PREFIX}${userId}`, ledger);
+        memoryLedgers.set(userId, ledger);
     } catch {
-        // Ignore IndexedDB errors.
+        storageErrors.add(userId);
+        notify();
+        throw new Error("Could not save local progress");
     }
+    storageErrors.delete(userId);
 }
 
 function persistLedgerSync(userId: string, ledger: StoredProgressLedger): void {
     ledger.claimedGameIds = ledger.claimedGameIds.slice(-15_000);
     memoryLedgers.set(userId, ledger);
-    void DataStore.set(`${LEDGER_KEY_PREFIX}${userId}`, ledger).catch(() => undefined);
+    void DataStore.set(`${LEDGER_KEY_PREFIX}${userId}`, ledger).then(() => {
+        if (storageErrors.delete(userId)) notify();
+    }).catch(() => {
+        storageErrors.add(userId);
+        notify();
+    });
 }
 
 /** Reads verified numeric game IDs Discord detected on this PC (excluding virtual BadgeFarmer PIDs). */
@@ -818,7 +839,7 @@ function extractDirectoryListFromBody(body: unknown): DirectoryBadgeInput[] {
     });
 }
 
-async function triggerBadgeDirectoryFetch(userId: string, forceNetwork: boolean): Promise<void> {
+async function triggerBadgeDirectoryFetch(userId: string, forceNetwork: boolean, seq: number): Promise<void> {
     if (cachedDirectoryUserId !== userId) {
         cachedDirectoryUserId = userId;
         cachedFallbackDirectory = [];
@@ -877,7 +898,7 @@ async function triggerBadgeDirectoryFetch(userId: string, forceNetwork: boolean)
         try {
             const res = await RestAPI.get({ url });
             const extracted = extractDirectoryListFromBody(res?.body);
-            if (extracted.length > 0) {
+            if (extracted.length > 0 && seq === syncRequestSeq) {
                 cachedDirectoryUserId = userId;
                 cachedFallbackDirectory = extracted;
                 return;
@@ -952,15 +973,9 @@ export function getAccountProgress(): AccountProgress {
     const userId = UserStore?.getCurrentUser?.()?.id ?? null;
     if (userId != null && cachedProfileUserId !== userId) {
         cachedRawBadges = [];
-        try {
-            const storeBadges = UserProfileStore?.getUserProfile?.(userId)?.badges;
-            if (Array.isArray(storeBadges)) {
-                cachedProfileUserId = userId;
-                cachedRawBadges = storeBadges;
-            }
-        } catch {
-            // Ignore store lookup failures.
-        }
+        cachedSyncedAt = null;
+        syncState = "idle";
+        cachedProfileUserId = userId;
     }
 
     const ledger = userId != null ? (memoryLedgers.get(userId) ?? emptyLedger()) : emptyLedger();
@@ -971,15 +986,24 @@ export function getAccountProgress(): AccountProgress {
     const directoryEntries = userId != null
         ? [...readDirectoryEntriesFromStore(userId), ...fallbackEntries]
         : [];
-    const profileBadges = userId != null
-        ? (UserProfileStore?.getUserProfile?.(userId)?.badges ?? (cachedProfileUserId === userId ? cachedRawBadges : []))
-        : [];
+    let profileBadges = userId == null ? [] : cachedRawBadges;
+    if (userId && cachedSyncedAt == null) {
+        try {
+            const badges = UserProfileStore?.getUserProfile?.(userId)?.badges;
+            if (Array.isArray(badges)) profileBadges = badges;
+        } catch {
+            // Keep the last available profile if the store is unavailable.
+        }
+    }
     const parsed = parseAllUserBadges(profileBadges, directoryEntries);
 
     return {
         userId,
         syncedAt: cachedProfileUserId === userId ? cachedSyncedAt : null,
         loading: progressLoading,
+        syncState,
+        history: ledger.history,
+        storageError: userId != null && storageErrors.has(userId),
         time: buildTrackProgress("time", parsed, ledger, 0),
         variety: buildTrackProgress("variety", parsed, ledger, unionVarietyIds.size),
         stream: buildTrackProgress("stream", parsed, ledger, 0),
@@ -1000,13 +1024,21 @@ export async function syncAccountProgress(forceNetwork = false): Promise<Account
     const userId = UserStore?.getCurrentUser?.()?.id ?? null;
     if (userId == null) return getAccountProgress();
 
+    if (cachedProfileUserId !== userId) {
+        cachedProfileUserId = userId;
+        cachedRawBadges = [];
+        cachedSyncedAt = null;
+        syncState = "idle";
+    }
     const seq = ++syncRequestSeq;
     progressLoading = true;
     notify();
 
     try {
         await ensureLedger(userId);
-        await triggerBadgeDirectoryFetch(userId, forceNetwork);
+        if (seq !== syncRequestSeq || UserStore?.getCurrentUser?.()?.id !== userId) return getAccountProgress();
+        await triggerBadgeDirectoryFetch(userId, forceNetwork, seq);
+        if (seq !== syncRequestSeq || UserStore?.getCurrentUser?.()?.id !== userId) return getAccountProgress();
 
         let badges: ProfileBadge[] | null = null;
         if (!forceNetwork) {
@@ -1018,6 +1050,7 @@ export async function syncAccountProgress(forceNetwork = false): Promise<Account
             }
         }
 
+        const fromCache = badges != null;
         if (badges == null) {
             try {
                 const res = await RestAPI.get({
@@ -1031,13 +1064,22 @@ export async function syncAccountProgress(forceNetwork = false): Promise<Account
             }
         }
 
-        if (UserStore?.getCurrentUser?.()?.id === userId) {
-            if (badges != null) {
+        if (seq === syncRequestSeq && UserStore?.getCurrentUser?.()?.id === userId) {
+            if (badges == null) {
+                syncState = "failed";
+            } else if (fromCache) {
+                if (cachedSyncedAt == null) cachedRawBadges = badges;
+                syncState = "cached";
+            } else {
                 cachedProfileUserId = userId;
                 cachedRawBadges = badges;
+                cachedSyncedAt = Date.now();
+                syncState = "success";
             }
-            cachedSyncedAt = Date.now();
         }
+    } catch (error) {
+        if (seq === syncRequestSeq) syncState = "failed";
+        logger.warn("Could not sync account progress", error);
     } finally {
         if (seq === syncRequestSeq) {
             progressLoading = false;
@@ -1055,7 +1097,7 @@ export async function updateManualBaselines(baselines: {
 }): Promise<boolean> {
     const userId = UserStore?.getCurrentUser?.()?.id;
     if (userId == null) return false;
-    const ledger = await ensureLedger(userId);
+    const ledger = { ...await ensureLedger(userId) };
     if (baselines.timeHours !== undefined) ledger.manualTimeHours = baselines.timeHours;
     if (baselines.varietyGames !== undefined) ledger.manualVarietyGames = baselines.varietyGames;
     if (baselines.streamHours !== undefined) ledger.manualStreamHours = baselines.streamHours;
@@ -1064,17 +1106,58 @@ export async function updateManualBaselines(baselines: {
     return true;
 }
 
+const BACKUP_PREFIX = "BadgeFarmer_backup_v1_";
+
+function requireIdleAccount(userId: string) {
+    if (running || starting || UserStore?.getCurrentUser?.()?.id !== userId) throw new Error("Account unavailable");
+}
+
+export async function backupDate(userId: string): Promise<number | null> {
+    const backup = await DataStore.get<{ savedAt: number; }>(BACKUP_PREFIX + userId);
+    return backup && Number.isFinite(backup.savedAt) ? backup.savedAt : null;
+}
+
+export async function saveBackup(userId: string): Promise<number> {
+    requireIdleAccount(userId);
+    const ledger = await ensureLedger(userId);
+    requireIdleAccount(userId);
+    const savedAt = Date.now();
+    await DataStore.set(BACKUP_PREFIX + userId, { savedAt, ledger: sanitizeLedger(ledger) });
+    return savedAt;
+}
+
+export async function restoreBackup(userId: string, savedAt: number): Promise<void> {
+    requireIdleAccount(userId);
+    const backup = await DataStore.get<{ savedAt: number; ledger: StoredProgressLedger; }>(BACKUP_PREFIX + userId);
+    requireIdleAccount(userId);
+    if (!backup || backup.savedAt !== savedAt || !Array.isArray(backup.ledger?.claimedGameIds))
+        throw new Error("Backup missing or changed");
+    const ledger = sanitizeLedger(backup.ledger);
+    await DataStore.set(LEDGER_KEY_PREFIX + userId, ledger);
+    memoryLedgers.set(userId, ledger);
+    storageErrors.delete(userId);
+    notify();
+}
+
+export async function deleteBackup(userId: string) {
+    requireIdleAccount(userId);
+    await DataStore.del(BACKUP_PREFIX + userId);
+}
+
 export async function resetLocalProgressCache(): Promise<boolean> {
     const userId = UserStore?.getCurrentUser?.()?.id;
     if (userId == null) return false;
-    const clean = emptyLedger();
-    memoryLedgers.set(userId, clean);
+    if (running || starting) return false;
     try {
         await DataStore.del(`${LEDGER_KEY_PREFIX}${userId}`);
         await DataStore.del(`${LEGACY_USED_GAMES_PREFIX}${userId}`);
     } catch {
-        // Ignore IndexedDB errors.
+        storageErrors.add(userId);
+        notify();
+        throw new Error("Could not reset local progress");
     }
+    memoryLedgers.set(userId, emptyLedger());
+    storageErrors.delete(userId);
     notify();
     return true;
 }
@@ -1357,6 +1440,7 @@ async function recordBurstProgress(options: {
             if (!existingSet.has(id)) newlyAdded++;
         }
         ledger.claimedGameIds = [...ledger.claimedGameIds.filter(gid => !pickedSet.has(gid)), ...options.claimedIds];
+        record(ledger.history, "variety", newlyAdded);
         const baseVariety = Math.max(ledger.varietyGames, currentProgress.variety.current);
         ledger.varietyGames = Math.max(ledger.claimedGameIds.length, baseVariety + newlyAdded);
     }
@@ -1364,16 +1448,17 @@ async function recordBurstProgress(options: {
     await persistLedger(userId, ledger);
 }
 
-function recordLiveGameDeltaSync(deltaMs: number, floorMs: number, gameIds: readonly string[]): void {
-    if (deltaMs <= 0) return;
-    const userId = UserStore?.getCurrentUser?.()?.id;
-    if (userId == null) return;
+function recordLiveGameDeltaSync(userId: string, deltaMs: number, floorMs: number, gameIds: readonly string[]): void {
+    if (deltaMs <= 0 || userId === "") return;
     const ledger = memoryLedgers.get(userId);
     if (ledger == null) return;
+    record(ledger.history, "time", deltaMs);
     ledger.liveGameMs = Math.max(ledger.liveGameMs, floorMs) + deltaMs;
 
     if (gameIds.length > 0) {
         const pickedSet = new Set(gameIds);
+        const known = new Set(ledger.claimedGameIds);
+        record(ledger.history, "variety", [...pickedSet].filter(id => !known.has(id)).length);
         ledger.claimedGameIds = [...ledger.claimedGameIds.filter(gid => !pickedSet.has(gid)), ...gameIds];
         ledger.varietyGames = Math.max(ledger.varietyGames, ledger.claimedGameIds.length);
     }
@@ -1381,12 +1466,11 @@ function recordLiveGameDeltaSync(deltaMs: number, floorMs: number, gameIds: read
     persistLedgerSync(userId, ledger);
 }
 
-function recordStreamDeltaSync(deltaMs: number, floorMs: number): void {
-    if (deltaMs <= 0) return;
-    const userId = UserStore?.getCurrentUser?.()?.id;
-    if (userId == null) return;
+function recordStreamDeltaSync(userId: string, deltaMs: number, floorMs: number): void {
+    if (deltaMs <= 0 || userId === "") return;
     const ledger = memoryLedgers.get(userId);
     if (ledger == null) return;
+    record(ledger.history, "stream", deltaMs);
     ledger.streamMs = Math.max(ledger.streamMs, floorMs) + deltaMs;
     persistLedgerSync(userId, ledger);
 }
@@ -1753,6 +1837,8 @@ async function runLiveGameTime(
     phase = "LIVE_TIME";
     gamesCredited = 0;
     gamesTarget = 0;
+    streamHours = 0;
+    streamTarget = 0;
     hoursCredited = startHours;
     hoursTarget = Math.round((totalTargetMs / 3_600_000) * 10) / 10;
     livePaused = false;
@@ -1841,6 +1927,7 @@ async function runLiveGameTime(
     const myUnloadHook = () => {
         if (unsavedDeltaMs > 0) {
             recordLiveGameDeltaSync(
+                userId,
                 unsavedDeltaMs,
                 startMs + sessionLiveMs - unsavedDeltaMs,
                 activeSpecs.map(spec => spec.id)
@@ -1919,6 +2006,7 @@ async function runLiveGameTime(
 
             if (now - lastSaveAt >= LIVE_SAVE_INTERVAL_MS && unsavedDeltaMs > 0) {
                 recordLiveGameDeltaSync(
+                    userId,
                     unsavedDeltaMs,
                     startMs + sessionLiveMs - unsavedDeltaMs,
                     activeSpecs.map(spec => spec.id)
@@ -1986,6 +2074,7 @@ async function runLiveGameTime(
         FluxDispatcher.unsubscribe("TRACK", onTrackEvent);
         if (unsavedDeltaMs > 0) {
             recordLiveGameDeltaSync(
+                userId,
                 unsavedDeltaMs,
                 startMs + sessionLiveMs - unsavedDeltaMs,
                 activeSpecs.map(spec => spec.id)
@@ -2421,7 +2510,11 @@ export function flushAndCleanupOnUnload(): void {
 }
 
 export function handleAccountSwitch(): void {
-    if (running) stop();
+    ++syncRequestSeq;
+    progressLoading = false;
+    syncState = "idle";
+    if (running || starting) stop();
+    else runId++;
     cachedProfileUserId = null;
     cachedDirectoryUserId = null;
     cachedRawBadges = [];
@@ -2642,11 +2735,11 @@ async function runStream(
 
     const myUnloadHook = () => {
         if (unsavedDeltaMs > 0) {
-            recordStreamDeltaSync(unsavedDeltaMs, startMs + sessionLiveMs - unsavedDeltaMs);
+            recordStreamDeltaSync(coUserId, unsavedDeltaMs, startMs + sessionLiveMs - unsavedDeltaMs);
             unsavedDeltaMs = 0;
         }
         if (coUnsavedGameMs > 0 && coRef.spec != null) {
-            recordLiveGameDeltaSync(coUnsavedGameMs, coStartGameMs + coGameSessionMs - coUnsavedGameMs, [coRef.spec.id]);
+            recordLiveGameDeltaSync(coUserId, coUnsavedGameMs, coStartGameMs + coGameSessionMs - coUnsavedGameMs, [coRef.spec.id]);
             coUnsavedGameMs = 0;
         }
     };
@@ -2799,11 +2892,11 @@ async function runStream(
 
             if (now - lastSaveAt >= STREAM_SAVE_INTERVAL_MS && (unsavedDeltaMs > 0 || coUnsavedGameMs > 0)) {
                 if (unsavedDeltaMs > 0) {
-                    recordStreamDeltaSync(unsavedDeltaMs, startMs + sessionLiveMs - unsavedDeltaMs);
+                    recordStreamDeltaSync(coUserId, unsavedDeltaMs, startMs + sessionLiveMs - unsavedDeltaMs);
                     unsavedDeltaMs = 0;
                 }
                 if (coUnsavedGameMs > 0 && coRef.spec != null) {
-                    recordLiveGameDeltaSync(coUnsavedGameMs, coStartGameMs + coGameSessionMs - coUnsavedGameMs, [coRef.spec.id]);
+                    recordLiveGameDeltaSync(coUserId, coUnsavedGameMs, coStartGameMs + coGameSessionMs - coUnsavedGameMs, [coRef.spec.id]);
                     coUnsavedGameMs = 0;
                 }
                 lastSaveAt = now;
@@ -2811,7 +2904,7 @@ async function runStream(
 
             if (config.checkpoint === true && live.viewers > 0 && now - segmentStart >= STREAM_CHECKPOINT_MS && sessionLiveMs < neededMs) {
                 if (unsavedDeltaMs > 0) {
-                    recordStreamDeltaSync(unsavedDeltaMs, startMs + sessionLiveMs - unsavedDeltaMs);
+                    recordStreamDeltaSync(coUserId, unsavedDeltaMs, startMs + sessionLiveMs - unsavedDeltaMs);
                     unsavedDeltaMs = 0;
                     lastSaveAt = now;
                 }
@@ -2834,12 +2927,12 @@ async function runStream(
                 await creditLiveGameHeartbeat(coRef.spec, coSessionId, coFallbackMs, { final: true }).catch(() => undefined);
             }
             if (coUnsavedGameMs > 0 && coRef.spec != null) {
-                recordLiveGameDeltaSync(coUnsavedGameMs, coStartGameMs + coGameSessionMs - coUnsavedGameMs, [coRef.spec.id]);
+                recordLiveGameDeltaSync(coUserId, coUnsavedGameMs, coStartGameMs + coGameSessionMs - coUnsavedGameMs, [coRef.spec.id]);
             }
             if (id === runId) clearSpoofedRunningGames(false);
         }
         if (unsavedDeltaMs > 0) {
-            recordStreamDeltaSync(unsavedDeltaMs, startMs + sessionLiveMs - unsavedDeltaMs);
+            recordStreamDeltaSync(coUserId, unsavedDeltaMs, startMs + sessionLiveMs - unsavedDeltaMs);
         }
     }
 
@@ -2978,9 +3071,12 @@ export async function startLiveGameTime(
 
     starting = true;
     notify();
+    const startGen = runId;
+    const startUserId = UserStore?.getCurrentUser?.()?.id ?? null;
     let id: number | null = null;
     try {
         const progress = await syncAccountProgress(false);
+        if (runId !== startGen || UserStore?.getCurrentUser?.()?.id !== startUserId) return;
         const startHours = subtractExisting ? Math.min(safeHours, progress.time.current) : progress.time.current;
         const neededHours = subtractExisting ? Math.max(0, safeHours - startHours) : safeHours;
 
@@ -3027,9 +3123,12 @@ export async function startSpreadGameTime(
 
     starting = true;
     notify();
+    const startGen = runId;
+    const startUserId = UserStore?.getCurrentUser?.()?.id ?? null;
     let id: number | null = null;
     try {
         const progress = await syncAccountProgress(false);
+        if (runId !== startGen || UserStore?.getCurrentUser?.()?.id !== startUserId) return;
         const startHours = subtractExisting ? Math.min(safeHours, progress.time.current) : progress.time.current;
         const neededHours = subtractExisting ? Math.max(0, safeHours - startHours) : safeHours;
 
@@ -3075,9 +3174,12 @@ export async function startSingleGameTime(
 
     starting = true;
     notify();
+    const startGen = runId;
+    const startUserId = UserStore?.getCurrentUser?.()?.id ?? null;
     let id: number | null = null;
     try {
         const progress = await syncAccountProgress(false);
+        if (runId !== startGen || UserStore?.getCurrentUser?.()?.id !== startUserId) return;
         const startHours = subtractExisting ? Math.min(safeHours, progress.time.current) : progress.time.current;
         const neededHours = subtractExisting ? Math.max(0, safeHours - startHours) : safeHours;
 
@@ -3120,9 +3222,12 @@ export async function startVariety(
 
     starting = true;
     notify();
+    const startGen = runId;
+    const startUserId = UserStore?.getCurrentUser?.()?.id ?? null;
     let id: number | null = null;
     try {
         const progress = await syncAccountProgress(false);
+        if (runId !== startGen || UserStore?.getCurrentUser?.()?.id !== startUserId) return;
         const startGames = subtractExisting ? Math.min(safeCount, progress.variety.current) : progress.variety.current;
         const neededGames = subtractExisting ? Math.max(0, safeCount - startGames) : safeCount;
 
@@ -3156,9 +3261,12 @@ export async function startStreamFarm(hours = ETERNAL_HOURS, config: StreamFarmC
 
     starting = true;
     notify();
+    const startGen = runId;
+    const startUserId = UserStore?.getCurrentUser?.()?.id ?? null;
     let id: number | null = null;
     try {
         const progress = await syncAccountProgress(false);
+        if (runId !== startGen || UserStore?.getCurrentUser?.()?.id !== startUserId) return;
         const startHours = subtractExisting ? Math.min(safeHours, progress.stream.current) : progress.stream.current;
         const neededHours = subtractExisting ? Math.max(0, safeHours - startHours) : safeHours;
 
@@ -3214,9 +3322,12 @@ export async function maxAll(apps: readonly DetectableApp[], config: StreamFarmC
 
     starting = true;
     notify();
+    const startGen = runId;
+    const startUserId = UserStore?.getCurrentUser?.()?.id ?? null;
     let id: number | null = null;
     try {
         const progress = await syncAccountProgress(false);
+        if (runId !== startGen || UserStore?.getCurrentUser?.()?.id !== startUserId) return;
         const missingHours = Math.max(0, ETERNAL_HOURS - progress.time.current);
         const missingGames = Math.max(0, UNIVERSALIST_GAMES - progress.variety.current);
         const missingStreamHours = Math.max(0, ETERNAL_HOURS - progress.stream.current);
@@ -3298,7 +3409,9 @@ export async function maxAll(apps: readonly DetectableApp[], config: StreamFarmC
 }
 
 export function stop(): void {
-    if (!running) return;
-    end(runId);
+    if (!running && !starting) return;
+    if (running) end(runId);
+    starting = false;
     runId++;
+    notify();
 }

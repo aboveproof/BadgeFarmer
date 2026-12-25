@@ -1,0 +1,12 @@
+services:
+  badgefarmer:
+    build: .
+    container_name: badgefarmer
+    restart: unless-stopped
+    stop_grace_period: 20s
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - ./data:/data

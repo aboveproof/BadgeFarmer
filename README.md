@@ -111,7 +111,13 @@ Opening BadgeFarmer reads three sources so runs start from your real progress in
 2. **PC game history**: reads `RunningGameStore.getGamesSeen(true)` to skip games Discord already saw on your PC.
 3. **Local `DataStore` ledger**: saves live Game Time and Streaming progress every 24 seconds so multi-day runs resume right where you left off.
 
-- **Sync profile**: refreshes your live numbers from Discord.
+- **Sync profile** requests fresh profile badges. The timestamp only advances on a valid network response. Cached profiles and failed checks are labeled separately. This does not guarantee Discord has credited an activity.
+- **Progress breakdown** separates profile data, manual values and local estimates. The bar and percentage use the final target. The text shows the gap to the next tier.
+- **Activity history & backups** shows local checkpoints for today or the last 7, 30 or 90 UTC days, along with your active UTC streak, daily averages, and a compact activity chart. History starts after updating. It excludes manual edits and historical profile totals. Next-tier dates use up to 30 completed UTC days, starting with the first active day for that badge and counting inactive days. A dash means fewer than three active days or no usable estimate.
+- **Copy summary** copies a plain-text summary of your current badge progress, percentages, streak, and next-tier estimates to the clipboard.
+- **Back up** saves one snapshot per account on this device, including the local game IDs and history. Stop any running session first. Restoring replaces local progress and history. Resetting the cache leaves the snapshot intact. Choose **Delete backup** to remove it.
+- **Export JSON** downloads a report with up to 90 days of activity, totals and baselines without account or game IDs. Reports cannot be imported as backups.
+- **Türkçe panel** seçeneğini eklenti ayarlarından veya panel üstündeki **TR / EN** düğmesinden açabilirsin. Rozet adları, bazı dinamik mesajlar ve konsol çıktıları İngilizce kalır.
 - **Set baseline**: lets you type manual starting hours/games if you played on another PC before Discord synced, or click **Reset local cache** to clear saved numbers.
 - **Goal mode**: **Reach target** subtracts what you already have; **Add full amount on top** ignores your existing total and farms the full number you typed.
 - **`+queued` pill**: shows hours/games sent by BadgeFarmer that have not appeared on your Discord profile yet (wait 24 to 48 hours for Discord's sync).
@@ -224,6 +230,10 @@ BadgeFarmer.stop();                                // Stop active run, clear pre
 | [badges.ts](badges.ts) | 30-tier badge catalog, Discord CDN icon hashes, badge directory & profile parser |
 | [farmer.ts](farmer.ts) | Live Game Time idler (`LOCAL_ACTIVITY_UPDATE` + `RUNNING_GAMES_CHANGE`), `DataStore` ledger, `/science` runners, Go Live controller |
 | [science.ts](science.ts) | Windows desktop `X-Super-Properties` builder, PE `executable_fingerprint` generator, `/science` batch and live heartbeat posters |
+| [history.ts](history.ts) | UTC activity buckets and next-tier estimates. Run tests with `node --test tests/history.test.mjs` on Node 24 |
+| [statistics.tsx](statistics.tsx) | Activity table, local backup controls and JSON report |
+| [language.ts](language.ts) | English and Turkish dashboard selection |
+| [vps/](vps/README.md) | Zero-dependency Node.js 22+ headless runner for Linux (`systemd`), Windows (PowerShell / Task Scheduler), and Docker |
 | [ui.tsx](ui.tsx) | Progress cards, privacy & NoTrack fix banners, Live idle controls, tier bars, capture source picker |
 | [styles.css](styles.css) | Theme-aware styles using Discord's CSS variables |
 | [console.js](console.js) | Standalone DevTools console edition |

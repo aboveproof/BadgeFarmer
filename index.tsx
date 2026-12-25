@@ -27,6 +27,7 @@ import {
     subscribe,
     syncAccountProgress
 } from "./farmer";
+import { setLanguagePersistHandler, setTurkish, t, watchLanguage } from "./language";
 import { BadgeFarmerDashboard, BadgeIcon, closeBadgeFarmerModal, openBadgeFarmerModal } from "./ui";
 
 const logger = new Logger("BadgeFarmer");
@@ -40,6 +41,12 @@ function handleBeforeUnload(): void {
 }
 
 const settings = definePluginSettings({
+    turkish: {
+        type: OptionType.BOOLEAN,
+        description: "Türkçe panel / Turkish dashboard",
+        default: false,
+        onChange: setTurkish
+    },
     dashboard: {
         type: OptionType.COMPONENT,
         description: "Badge Farmer dashboard",
@@ -84,12 +91,13 @@ function HeaderBadgeButton() {
     const { headerButton } = settings.use(["headerButton"]);
     const forceUpdate = useForceUpdater();
     useEffect(() => subscribe(forceUpdate), [forceUpdate]);
+    useEffect(() => watchLanguage(forceUpdate), [forceUpdate]);
     const status = getStatus();
     const busy = status.mode !== "IDLE";
 
     if (!headerButton) return null;
 
-    const label = busy ? "Badge Farmer (Running)" : "Badge Farmer";
+    const label = busy ? t("Badge Farmer (Running)", "Badge Farmer (Çalışıyor)") : "Badge Farmer";
     const className = classes("vc-badge-farmer-header-btn", busy && "vc-badge-farmer-header-btn-busy");
 
     return (
@@ -165,6 +173,10 @@ export default definePlugin({
 
     start() {
         enabled = true;
+        setTurkish(settings.store.turkish);
+        setLanguagePersistHandler(value => {
+            settings.store.turkish = value;
+        });
         setShowSpoofedPresence(settings.store.showSpoofedPresence !== false);
         window.addEventListener("beforeunload", handleBeforeUnload);
 
@@ -186,6 +198,7 @@ export default definePlugin({
 
     stop() {
         enabled = false;
+        setLanguagePersistHandler(null);
         window.removeEventListener("beforeunload", handleBeforeUnload);
         detachConnectionWaiter();
         closeBadgeFarmerModal();
